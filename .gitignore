@@ -1,0 +1,19 @@
+# Gradle / Android build output
+.gradle/
+.kotlin/
+build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+.idea/
+*.iml
+captures/
+
+# Models and test photos are downloaded, never committed.
+models/
+testset/images/
+testset/out/
+tools/cache/
+__pycache__/

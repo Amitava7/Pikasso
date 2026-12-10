@@ -1,0 +1,14 @@
+plugins {
+    id 'com.android.application' version '8.13.2' apply false
+    id 'org.jetbrains.kotlin.android' version '2.2.21' apply false
+    id 'org.jetbrains.kotlin.jvm' version '2.2.21' apply false
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.21' apply false
+    id 'org.jetbrains.kotlin.plugin.serialization' version '2.2.21' apply false
+}
+
+// One version of ONNX Runtime for the whole build: the core module compiles
+// against the desktop jar (so its tests run on a plain JVM) and the app ships
+// the Android AAR. Both expose the identical ai.onnxruntime API.
+ext {
+    ortVersion = '1.29.0'
+}

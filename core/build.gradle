@@ -1,0 +1,85 @@
+plugins {
+    id 'java-library'
+    id 'org.jetbrains.kotlin.jvm'
+    id 'org.jetbrains.kotlin.plugin.serialization'
+}
+
+// The whole anonymisation pipeline lives here, written against plain Kotlin and
+// the ONNX Runtime Java API only - no Android classes. That keeps every stage
+// testable on a desktop JVM with the real models, and the app just supplies
+// pixels in and pixels out.
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        freeCompilerArgs.add('-Xjvm-default=all')
+    }
+}
+
+dependencies {
+    // Provided at runtime by onnxruntime-android in :app, or by the desktop jar
+    // in tests. Both builds expose the identical ai.onnxruntime package.
+    compileOnly "com.microsoft.onnxruntime:onnxruntime:${rootProject.ext.ortVersion}"
+    api 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'
+
+    testImplementation "com.microsoft.onnxruntime:onnxruntime:${rootProject.ext.ortVersion}"
+    testImplementation 'org.jetbrains.kotlin:kotlin-test-junit5'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    maxHeapSize = '6g'
+    // End-to-end tests run only when a models folder is supplied:
+    //   ./gradlew :core:test -Pmodels=/path/to/models
+    systemProperty 'pikasso.models', findProperty('models') ?: ''
+    systemProperty 'pikasso.testset', findProperty('testset') ?: ''
+    testLogging {
+        events 'failed', 'skipped'
+        exceptionFormat 'full'
+        showStandardStreams = true
+    }
+}
+
+// Runs the full pipeline over the test set on the desktop and writes the
+// before/after images plus a report:
+//   ./gradlew :core:testSet -Pmodels=models -Ptestset=testset
+tasks.register('testSet', JavaExec) {
+    group = 'verification'
+    description = 'Anonymises every photo in the test set and checks the quality bar.'
+    dependsOn 'testClasses'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.pikasso.core.e2e.TestSetRunner'
+    maxHeapSize = '10g'
+    args = [findProperty('models') ?: 'models', findProperty('testset') ?: 'testset',
+            findProperty('only') ?: '']
+}
+
+// Dumps each model stage's output for a few photos, for comparison with the
+// reference InsightFace code (tools/compare_reference.py):
+//   ./gradlew :core:componentDump -Pmodels=models -Pdump="out source.jpg a.jpg b.jpg"
+tasks.register('componentDump', JavaExec) {
+    group = 'verification'
+    description = 'Writes detections, poses, embeddings and a swap crop for reference comparison.'
+    dependsOn 'testClasses'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.pikasso.core.e2e.ComponentDump'
+    maxHeapSize = '6g'
+    args = [findProperty('models') ?: 'models'] + ((findProperty('dump') ?: '').toString().split(' ').findAll { it } as List)
+}
+
+tasks.register('settingsSweep', JavaExec) {
+    group = 'verification'
+    description = 'First-attempt similarity for several setting variants.'
+    dependsOn 'testClasses'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.pikasso.core.e2e.SettingsSweep'
+    maxHeapSize = '8g'
+    args = [findProperty('models') ?: 'models'] + ((findProperty('sweep') ?: '').toString().split(' ').findAll { it } as List)
+}
