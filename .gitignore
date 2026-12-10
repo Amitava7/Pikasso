@@ -12,7 +12,7 @@ local.properties
 captures/
 
 # Models and test photos are downloaded, never committed.
-models/
+/models/
 testset/images/
 testset/out/
 tools/cache/

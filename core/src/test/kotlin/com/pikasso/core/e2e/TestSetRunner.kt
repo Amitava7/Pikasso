@@ -77,7 +77,9 @@ object TestSetRunner {
         val anonymizer = Anonymizer(PipelineFactory.build(registry))
         val rows = ArrayList<FaceRow>()
         val settings = AnonymizeSettings()
-        val entries = manifest.images.filter { only.isBlank() || it.file.contains(only) || it.category == only }
+        // Comma-separated categories or file-name fragments; empty runs everything.
+        val filters = only.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val entries = manifest.images.filter { e -> filters.isEmpty() || filters.any { e.file.contains(it) || e.category == it } }
         var failures = 0
         val t0 = System.currentTimeMillis()
         for (e in entries) {

@@ -83,3 +83,15 @@ tasks.register('settingsSweep', JavaExec) {
     maxHeapSize = '8g'
     args = [findProperty('models') ?: 'models'] + ((findProperty('sweep') ?: '').toString().split(' ').findAll { it } as List)
 }
+
+// Downloads the models (checksum-verified, resumable) for the desktop tools and CI:
+//   ./gradlew :core:fetchModels -Pmodels=models          required models only
+//   ./gradlew :core:fetchModels -Pmodels=models -Pall    plus optional restorers and MediaPipe
+tasks.register('fetchModels', JavaExec) {
+    group = 'verification'
+    description = 'Downloads the model files into the folder given by -Pmodels.'
+    dependsOn 'testClasses'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.pikasso.core.e2e.FetchModels'
+    args = [findProperty('models') ?: 'models', project.hasProperty('all') ? 'all' : 'required']
+}
