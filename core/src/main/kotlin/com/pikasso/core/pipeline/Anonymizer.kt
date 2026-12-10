@@ -21,6 +21,7 @@ import com.pikasso.core.image.Border
 import com.pikasso.core.image.FloatImage
 import com.pikasso.core.image.ImageOps
 import com.pikasso.core.image.IntArrayImage
+import com.pikasso.core.image.IntRect
 import com.pikasso.core.image.PixelImage
 import com.pikasso.core.pose.KeypointPoseEstimator
 import com.pikasso.core.pose.PoseEstimator
@@ -185,6 +186,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         val plans = LinkedHashMap<Int, FacePlan>()
         val layers = LinkedHashMap<Int, FaceLayer>()
         val total = max(1, selected.size)
+        val painted = ArrayList<IntRect>()
 
         for ((n, face) in selected.withIndex()) {
             if (cancel()) throw CancelledException()
@@ -209,7 +211,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
 
         // Paint, verify, escalate.
         progress?.onProgress("Checking", 0.8f)
-        repaint(photo.image, output, layers.values, settings)
+        repaint(photo.image, output, layers.values, settings, painted)
         val outcomes = LinkedHashMap<Int, FaceOutcome>()
         for (face in selected) {
             if (cancel()) throw CancelledException()
@@ -223,13 +225,13 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
                 progress?.onProgress("Face ${face.index + 1} still resembles the original, changing it more", 0.85f)
                 plan = escalate(plan, level)
                 layers[face.index] = buildLayer(photo, plan, settings, level)
-                repaint(photo.image, output, layers.values, settings)
+                repaint(photo.image, output, layers.values, settings, painted)
                 check = models.verifier.verify(output, face)
             }
             var blurred = false
             if (check.similarity >= config.passThreshold) {
                 layers[face.index] = blurLayer(photo, face, settings)
-                repaint(photo.image, output, layers.values, settings)
+                repaint(photo.image, output, layers.values, settings, painted)
                 check = models.verifier.verify(output, face)
                 blurred = true
             }
@@ -249,7 +251,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             val check = models.verifier.verify(output, face)
             if (check.similarity >= config.passThreshold) {
                 layers[face.index] = blurLayer(photo, face, settings)
-                repaint(photo.image, output, layers.values, settings)
+                repaint(photo.image, output, layers.values, settings, painted)
                 val after = models.verifier.verify(output, face)
                 outcomes[face.index] = o.copy(blurred = true, renderer = "blur", similarity = after.similarity, redetected = after.redetected)
             } else {
@@ -404,8 +406,18 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
 
     private fun layerSeed(plan: FacePlan, face: FaceAnalysis) = plan.seed * 31 + face.index
 
-    private fun repaint(original: PixelImage, output: PixelImage, layers: Collection<FaceLayer>, settings: AnonymizeSettings) {
-        copyPixels(original, output)
+    /**
+     * Puts the original back wherever an earlier paint touched, then paints
+     * [layers]. Only face regions are ever copied, so this stays cheap on very
+     * large photos and keeps an [com.pikasso.core.image.OverlayImage] output small.
+     */
+    private fun repaint(
+        original: PixelImage, output: PixelImage, layers: Collection<FaceLayer>,
+        settings: AnonymizeSettings, painted: MutableList<IntRect>,
+    ) {
+        if (original !== output) for (r in painted) copyRegion(original, output, r)
+        painted.clear()
+        for (l in layers) l.bounds(output.width, output.height).takeIf { !it.isEmpty }?.let { painted += it }
         Compositor.paint(original, output, layers.toList(), settings.realism.grain)
     }
 
@@ -428,6 +440,20 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             val rgb = ImageOps.warpShrinking(layer.rgb, workToCrop, size, size, Border.REPLICATE, maxResidualShrink = residualShrink)
             val a = ImageOps.warpShrinking(layer.alpha, workToCrop, size, size, Border.CONSTANT, maxResidualShrink = residualShrink)
             return view.blendFrom(rgb, a)
+        }
+
+        fun copyRegion(src: PixelImage, dst: PixelImage, r: IntRect) {
+            val rect = r.intersect(IntRect(0, 0, src.width, src.height))
+            if (rect.isEmpty) return
+            val rows = max(1, (1 shl 20) / rect.width)
+            val buf = IntArray(rect.width * rows)
+            var y = rect.y
+            while (y < rect.y2) {
+                val h = minOf(rows, rect.y2 - y)
+                src.getPixels(buf, 0, rect.width, rect.x, y, rect.width, h)
+                dst.setPixels(buf, 0, rect.width, rect.x, y, rect.width, h)
+                y += h
+            }
         }
 
         fun copyPixels(src: PixelImage, dst: PixelImage) {

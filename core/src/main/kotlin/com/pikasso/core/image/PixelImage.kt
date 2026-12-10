@@ -121,3 +121,78 @@ fun PixelImage.writeRegion(src: FloatImage, x: Int, y: Int) {
         setPixels(buf, 0, w, x, y + row, w, 1)
     }
 }
+
+/**
+ * A copy-on-write view of [base]: reads fall through to [base] until a tile is
+ * written, writes land in private tiles. The pipeline only ever paints face
+ * regions, so anonymising a 200 MP photo needs the decoded photo plus a few
+ * tiles instead of a second full-size copy. [applyTo] writes the changed tiles
+ * into a target (usually the base bitmap itself once the original is no longer
+ * needed).
+ */
+class OverlayImage(val base: PixelImage, private val tile: Int = 256) : PixelImage {
+    override val width = base.width
+    override val height = base.height
+    private val cols = (width + tile - 1) / tile
+    private val rows = (height + tile - 1) / tile
+    private val tiles = arrayOfNulls<IntArray>(cols * rows)
+
+    /** Number of tiles that hold changes. */
+    val dirtyTiles get() = tiles.count { it != null }
+
+    override fun getPixels(dst: IntArray, offset: Int, stride: Int, x: Int, y: Int, w: Int, h: Int) {
+        forTiles(x, y, w, h) { idx, tx, ty, tw, sx, sy, sw, sh ->
+            val t = tiles[idx]
+            val o = offset + (sy - y) * stride + (sx - x)
+            if (t == null) {
+                base.getPixels(dst, o, stride, sx, sy, sw, sh)
+            } else {
+                for (r in 0 until sh) System.arraycopy(t, (sy - ty + r) * tw + (sx - tx), dst, o + r * stride, sw)
+            }
+        }
+    }
+
+    override fun setPixels(src: IntArray, offset: Int, stride: Int, x: Int, y: Int, w: Int, h: Int) {
+        forTiles(x, y, w, h) { idx, tx, ty, tw, sx, sy, sw, sh ->
+            val t = tiles[idx] ?: IntArray(tw * minOf(tile, height - ty)).also {
+                base.getPixels(it, 0, tw, tx, ty, tw, minOf(tile, height - ty))
+                tiles[idx] = it
+            }
+            val o = offset + (sy - y) * stride + (sx - x)
+            for (r in 0 until sh) System.arraycopy(src, o + r * stride, t, (sy - ty + r) * tw + (sx - tx), sw)
+        }
+    }
+
+    /** Writes every changed tile into [target], which must be the same size. */
+    fun applyTo(target: PixelImage) {
+        require(target.width == width && target.height == height)
+        for (idx in tiles.indices) {
+            val t = tiles[idx] ?: continue
+            val tx = (idx % cols) * tile
+            val ty = (idx / cols) * tile
+            val tw = minOf(tile, width - tx)
+            target.setPixels(t, 0, tw, tx, ty, tw, minOf(tile, height - ty))
+        }
+    }
+
+    private inline fun forTiles(
+        x: Int, y: Int, w: Int, h: Int,
+        action: (idx: Int, tx: Int, ty: Int, tw: Int, sx: Int, sy: Int, sw: Int, sh: Int) -> Unit,
+    ) {
+        require(x >= 0 && y >= 0 && w >= 0 && h >= 0 && x + w <= width && y + h <= height) {
+            "rect ($x,$y ${w}x$h) outside ${width}x$height"
+        }
+        if (w == 0 || h == 0) return
+        for (row in y / tile..(y + h - 1) / tile) {
+            val ty = row * tile
+            val sy = maxOf(y, ty)
+            val sh = minOf(y + h, ty + tile, height) - sy
+            for (col in x / tile..(x + w - 1) / tile) {
+                val tx = col * tile
+                val sx = maxOf(x, tx)
+                val sw = minOf(x + w, tx + tile, width) - sx
+                action(row * cols + col, tx, ty, minOf(tile, width - tx), sx, sy, sw, sh)
+            }
+        }
+    }
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pikasso</string>
+    <string name="channel_jobs">Anonymising photos</string>
+    <string name="channel_downloads">Model downloads</string>
+    <string name="channel_done">Finished jobs</string>
+</resources>
