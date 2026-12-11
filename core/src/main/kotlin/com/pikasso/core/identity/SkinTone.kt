@@ -7,8 +7,9 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * A face's skin tone: the median CIE L*a*b* of its cheeks and forehead (skin
- * from face parsing, above the nose tip, clear of beard and glasses frames).
+ * A face's skin tone: the CIE L*a*b* of its lit cheeks and forehead (skin
+ * from face parsing, above the nose tip, clear of beard and glasses frames;
+ * lightness at the 70th percentile, colour the median of the lighter half).
  * Used to pick synthetic donors of the same complexion and to reject new faces
  * that come out much lighter or darker than the original.
  */
@@ -38,8 +39,16 @@ object SkinTone {
             idx += i
         }
         if (idx.size < 150 * (w / 512f) * (w / 512f)) return null
-        return FloatArray(3) { c -> median(idx.map { lab.data[c * p + it] }) }
+        // The lit skin is the skin tone people see: shadows (a hat brim, a dark side) pull a
+        // plain median far too dark. Lightness from the 70th percentile, colour from the lit half.
+        val ls = idx.map { lab.data[it] }.sorted()
+        val lightness = ls[((ls.size - 1) * LIT_PERCENTILE).toInt()]
+        val half = ls[ls.size / 2]
+        val lit = idx.filter { lab.data[it] >= half }
+        return floatArrayOf(lightness, median(lit.map { lab.data[p + it] }), median(lit.map { lab.data[2 * p + it] }))
     }
+
+    private const val LIT_PERCENTILE = 0.7f
 
     /**
      * Distance between two skin tones: L* in units of 10, a* and b* in units

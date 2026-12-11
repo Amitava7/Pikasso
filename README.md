@@ -289,7 +289,10 @@ The pass rule is the one from the brief: every detected face scores below 0.30,
 or it was blurred and flagged.
 
 Results of the last full run on a desktop CPU (4 cores), default settings,
-seed 1, with the profile renderer installed:
+seed 1, with the profile renderer installed. (Skin tone was then still measured
+as the median of all skin; it is now measured on the lit skin, which shadows no
+longer drag darker. Spot checks afterwards on the bearded and glasses photos
+gave the same outcomes, with complexions closer to the originals.)
 
 | Category | Faces | Rendered | Blurred and flagged | Similarity of rendered faces |
 |---|---|---|---|---|
@@ -339,9 +342,11 @@ NPU and GPU backends should be much faster.
   ArcFace is unreliable on them: two different blurry faces score as similar,
   so they cannot be shown to be anonymous. Blur is the safe answer, and it is
   flagged.
-* **Ethnicity.** Donors are matched on skin tone, so the new face has the
-  same complexion, but there is no ethnicity classifier: a white European face
-  can be given an East Asian donor of similar skin tone.
+* **Ethnicity.** Donors are matched on the lit skin tone, so the new face has
+  a similar complexion, but there is no ethnicity classifier: a white European
+  face can be given an East Asian donor of similar skin tone. In "same fake
+  person" mode you choose the fake once in setup ("🎲 Try another face") and
+  it is reused everywhere.
 * **Gender misreads.** Gender comes from InsightFace genderage, averaged over
   twelve crops. Unsure readings are handled by keeping the new face as unsure,
   but genderage still reads some women as men with confidence (black-and-white

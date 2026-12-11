@@ -31,7 +31,7 @@ ship, only the 512-number embeddings.
 
 Bank format (little-endian): "PKDN", u32 version 2, u32 count, u32 dim (512),
 then per donor: u8 flags (bit 0 male, bit 1 beard), u8 age in years,
-u16 reserved, 3 x f32 skin tone (median CIE L*a*b* of the cheeks and forehead,
+u16 reserved, 3 x f32 skin tone (CIE L*a*b* of the lit cheeks and forehead,
 measured exactly as the app's SkinTone does), dim x f32 unit-length embedding.
 """
 
@@ -191,7 +191,7 @@ def _lab(rgb):
 
 
 def _skin_tone(img_bgr, kps, parser):
-    """Median L*a*b* of the parsed skin above the nose tip in the FFHQ 512 layout (the app's SkinTone)."""
+    """L*a*b* of the lit skin above the nose tip in the FFHQ 512 layout, exactly as the app's SkinTone."""
     import cv2
     import numpy as np
 
@@ -207,7 +207,10 @@ def _skin_tone(img_bgr, kps, parser):
     sel = (labels == 1) & (ys >= eye_y - 0.6 * abs(nose_y - eye_y)) & (ys <= nose_y)
     if sel.sum() < 150:
         return None
-    return np.median(_lab(rgb)[sel], axis=0)
+    lab = _lab(rgb)[sel]
+    lightness = np.sort(lab[:, 0])[int((len(lab) - 1) * 0.7)]
+    lit = lab[lab[:, 0] >= np.sort(lab[:, 0])[len(lab) // 2]]
+    return np.array([lightness, np.median(lit[:, 1]), np.median(lit[:, 2])])
 
 
 def build(args):
