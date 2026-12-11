@@ -58,6 +58,12 @@ class RenderedFace(
      */
     val alignedBefore: FloatImage? = null,
     val alignedAfter: FloatImage? = null,
+    /**
+     * True when [coverage] is already the exact paste mask (a renderer that
+     * regenerates a region it chose itself, like inpainting): the compositor
+     * then pastes it as is instead of cutting it to the original face outline.
+     */
+    val ownsMask: Boolean = false,
 )
 
 class RenderRequest(
@@ -68,14 +74,23 @@ class RenderRequest(
     /** Escalation level: 0 normal, higher means "change it more". */
     val strength: Int = 0,
     val seed: Long = 0,
+    /** What the new face must keep (gender, beard, glasses), when known. */
+    val traits: com.pikasso.core.identity.Traits? = null,
 )
 
 /** Replaces the identity of one face. Swappable: InSwapper, diffusion, anything else. */
 interface FaceRenderer {
     val id: String
+
+    /** At most this many identity candidates are rendered per face per round (the search tries several). */
+    val maxCandidates: Int get() = Int.MAX_VALUE
+
     /** True when this renderer can handle the face's pose. */
     fun accepts(face: FaceAnalysis): Boolean
     fun render(request: RenderRequest): RenderedFace
+
+    /** The work space [render] puts this face in (the pipeline analyses the original there too). */
+    fun workSpace(face: FaceAnalysis): WorkSpace = WorkSpace.ffhq(face)
 }
 
 /**

@@ -97,7 +97,8 @@ fun ResultViewer(batchId: String, n: Int, onBack: () -> Unit) {
                             abs(f.yaw) > 60 -> " · profile"
                             else -> ""
                         }
-                        ScoreBadge("Face ${i + 1}: ${scoreLabel(f.similarity, f.blurred)}$path · yaw ${f.yaw.roundToInt()}°", scoreColor(f.similarity, f.blurred))
+                        val kept = if (f.kept.isEmpty()) "" else " · " + f.kept.joinToString(", ")
+                        ScoreBadge("Face ${i + 1}: ${scoreLabel(f.similarity, f.blurred)}$path$kept", scoreColor(f.similarity, f.blurred))
                     }
                     if (item.faces.isEmpty()) Text("No faces were found in this photo.", style = MaterialTheme.typography.bodyMedium)
                 }

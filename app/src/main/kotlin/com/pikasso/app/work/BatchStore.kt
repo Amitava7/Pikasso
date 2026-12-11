@@ -24,6 +24,8 @@ data class FaceSummary(
     val renderer: String,
     val yaw: Float,
     val attempts: Int,
+    /** What the new face kept from the original ("man", "beard", "glasses"); empty for blurred faces and older batches. */
+    val kept: List<String> = emptyList(),
 )
 
 @Serializable

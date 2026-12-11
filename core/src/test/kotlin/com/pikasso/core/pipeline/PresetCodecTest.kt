@@ -24,7 +24,7 @@ class PresetCodecTest {
         settings = AnonymizeSettings(
             difference = 72.5f,
             seed = -8_123_456_789L,
-            keepGenderAge = false,
+            keepAge = false,
             identityMode = IdentityMode.SAME_FAKE,
             faces = FaceSelection.LARGEST,
             realism = RealismSettings(RestorerKind.GPEN, 0.55f, 0.35f, 0.6f, -0.2f, 0.8f, 0.4f),
@@ -80,6 +80,16 @@ class PresetCodecTest {
         val p = PresetCodec.decode("""{"id":"x","name":"Minimal","createdAt":1,"settings":{}}""")
         assertEquals(AnonymizeSettings(), p.settings)
         assertEquals(Preset.FORMAT, p.format)
+    }
+
+    @Test
+    fun presetsFromBeforeKeepAgeStillLoad() {
+        // Older presets called the toggle "Keep gender & age"; gender is now always kept.
+        val old = PresetCodec.decode("""{"id":"x","name":"Old","createdAt":1,"settings":{"keepGenderAge":false}}""")
+        assertEquals(false, old.settings.keepAge)
+        val text = PresetCodec.encode(old)
+        assertTrue(text.contains("\"keepAge\": false"))
+        assertEquals(old, PresetCodec.decode(text))
     }
 
     @Test

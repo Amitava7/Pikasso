@@ -55,6 +55,16 @@ data class FaceRow(
     val ageBefore: Float?,
     val genderAfter: String?,
     val ageAfter: Float?,
+    /** The gender the pipeline decided the face has (and must keep). */
+    val gender: String? = null,
+    val genderKept: Boolean? = null,
+    val beard: Boolean? = null,
+    val beardScore: Float? = null,
+    val beardRestored: Boolean = false,
+    /** Facial-hair change from the original to the result, 0 = the same (aligned faces only). */
+    val beardChange: Float? = null,
+    val glasses: Boolean? = null,
+    val blurReason: String? = null,
 )
 
 /**
@@ -100,6 +110,9 @@ object TestSetRunner {
                     e.file, e.category, o.index, o.box.size.toInt(), o.pose.yaw, o.pose.pitch, o.pose.roll,
                     o.renderer, o.similarity, o.verdict.label, o.redetected, o.attempts, o.blurred,
                     o.original?.gender?.name, o.original?.age, o.rendered?.gender?.name, o.rendered?.age,
+                    gender = o.traits?.let { if (it.male) "MALE" else "FEMALE" }, genderKept = o.genderKept,
+                    beard = o.traits?.beard, beardScore = o.traits?.beardScore, beardRestored = o.beardRestored,
+                    beardChange = o.beardChange, glasses = o.traits?.glasses, blurReason = o.blurReason?.name,
                 )
                 rows += row
                 val ok = o.blurred || o.similarity < anonymizer.config.passThreshold
@@ -108,7 +121,12 @@ object TestSetRunner {
             println(
                 "%-44s %-10s faces=%d  %5.1fs  %s".format(
                     e.file.take(44), e.category, result.faces.size, ms / 1000.0,
-                    result.faces.joinToString(" ") { "[%s %s sim=%.2f%s%s]".format(it.renderer, it.pose, it.similarity, if (it.attempts > 1) " x${it.attempts}" else "", if (it.blurred) " BLUR" else "") },
+                    result.faces.joinToString(" ") {
+                        "[%s %s sim=%.2f%s%s%s]".format(
+                            it.renderer, it.pose, it.similarity, if (it.attempts > 1) " x${it.attempts}" else "",
+                            if (it.blurred) " BLUR(${it.blurReason})" else "", traitsLabel(it),
+                        )
+                    },
                 ),
             )
         }
@@ -117,6 +135,17 @@ object TestSetRunner {
         registry.close()
         println("faces=${rows.size} failures=$failures blurred=${rows.count { it.blurred }}")
         if (failures > 0) exitProcess(1)
+    }
+
+    private fun traitsLabel(o: com.pikasso.core.pipeline.FaceOutcome): String {
+        val t = o.traits ?: return ""
+        val sb = StringBuilder(" ")
+        sb.append(if (t.male) "M" else "F")
+        if (o.genderKept == false) sb.append("->CHANGED")
+        if (t.beard) sb.append(" beard").append(if (o.beardRestored) "(restored)" else "")
+        o.beardChange?.let { sb.append(" hair%+.2f".format(it)) }
+        if (t.glasses) sb.append(" glasses")
+        return sb.toString()
     }
 
     private fun label(sim: Float, blurred: Boolean) = if (blurred) "BLURRED %.2f".format(sim) else "%.2f %s".format(sim, Verdict.of(sim).label)
@@ -160,13 +189,26 @@ object TestSetRunner {
         File(out, "report.json").writeText(Json { prettyPrint = true }.encodeToString(kotlinx.serialization.builtins.ListSerializer(FaceRow.serializer()), rows))
         val sb = StringBuilder("# Test set report\n\n")
         sb.append("Faces: ${rows.size}, failures: $failures, blurred and flagged: ${rows.count { it.blurred }}, time: %.0f s\n\n".format(seconds))
-        sb.append("| image | category | face | px | yaw | pitch | roll | renderer | similarity | verdict | tries | blurred | gender/age before | after |\n")
-        sb.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+        val rendered = rows.filter { !it.blurred }
+        val bearded = rendered.filter { it.beard == true }
+        sb.append("Gender kept: ${rendered.count { it.genderKept == true }} of ${rendered.count { it.genderKept != null }} rendered faces. ")
+        sb.append("Beards: ${bearded.size} rendered faces with a beard, ${bearded.count { it.beardRestored }} with the original beard put back")
+        bearded.mapNotNull { it.beardChange }.takeIf { it.isNotEmpty() }?.let { sb.append(", facial-hair change at most %.2f".format(it.max())) }
+        sb.append(". Glasses: ${rendered.count { it.glasses == true }} rendered faces with glasses, frames kept from the original.\n\n")
+        sb.append("| image | category | face | px | yaw | pitch | roll | renderer | similarity | verdict | tries | blurred | gender/age before | after | beard | glasses |\n")
+        sb.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
         for (r in rows) {
+            val beard = when {
+                r.beard != true -> ""
+                r.beardRestored -> "kept (restored)"
+                else -> "kept"
+            } + (r.beardChange?.let { " %+.2f".format(it) } ?: "")
             sb.append(
-                "| ${r.image} | ${r.category} | ${r.face} | ${r.sizePx} | %.0f | %.0f | %.0f | ${r.renderer} | %.3f | ${r.verdict} | ${r.attempts} | ${if (r.blurred) "yes" else ""} | %s %s | %s %s |\n".format(
-                    r.yaw, r.pitch, r.roll, r.similarity, r.genderBefore ?: "", r.ageBefore?.let { "%.0f".format(it) } ?: "",
-                    r.genderAfter ?: "", r.ageAfter?.let { "%.0f".format(it) } ?: "",
+                "| ${r.image} | ${r.category} | ${r.face} | ${r.sizePx} | %.0f | %.0f | %.0f | ${r.renderer} | %.3f | ${r.verdict} | ${r.attempts} | %s | %s %s | %s %s%s | %s | %s |\n".format(
+                    r.yaw, r.pitch, r.roll, r.similarity, if (r.blurred) "yes (${r.blurReason?.lowercase()?.replace('_', ' ')})" else "",
+                    r.gender ?: r.genderBefore ?: "", r.ageBefore?.let { "%.0f".format(it) } ?: "",
+                    r.genderAfter ?: "", r.ageAfter?.let { "%.0f".format(it) } ?: "", if (r.genderKept == false) " (changed)" else "",
+                    beard, if (r.glasses == true) "frames kept" else "",
                 ),
             )
         }

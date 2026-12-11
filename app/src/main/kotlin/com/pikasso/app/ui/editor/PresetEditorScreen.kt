@@ -62,6 +62,9 @@ import com.pikasso.app.ui.components.SwitchRow
 import com.pikasso.app.ui.components.scoreColor
 import com.pikasso.app.ui.components.scoreLabel
 import com.pikasso.core.ml.ModelCatalog
+import com.pikasso.app.work.kept
+import com.pikasso.core.pipeline.BlurReason
+import com.pikasso.core.pipeline.FaceOutcome
 import com.pikasso.core.pipeline.FaceSelection
 import com.pikasso.core.pipeline.IdentityMode
 import com.pikasso.core.restore.RestorerKind
@@ -141,7 +144,7 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
                     s.faces.filter { !it.skipped }.forEach { f ->
                         ScoreBadge(
                             "Face ${f.index + 1}: " + scoreLabel(f.similarity, f.blurred, f.redetected) +
-                                if (f.attempts > 1 && !f.blurred) " (x${f.attempts})" else "",
+                                (if (f.attempts > 1 && !f.blurred) " (x${f.attempts})" else "") + keptLabel(f),
                             scoreColor(f.similarity, f.blurred),
                         )
                     }
@@ -149,7 +152,11 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
                 }
                 if (s.faces.any { it.blurred }) {
                     Text(
-                        "A blurred face could not be replaced convincingly enough, so it was blurred instead of risking a recognisable result.",
+                        if (s.faces.any { it.blurReason == BlurReason.GENDER }) {
+                            "A blurred face could not be replaced without changing its gender or convincingly enough, so it was blurred instead."
+                        } else {
+                            "A blurred face could not be replaced convincingly enough, so it was blurred instead of risking a recognisable result."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -179,8 +186,8 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
                     }
                 }
                 SwitchRow(
-                    "Keep gender & age", s.settings.keepGenderAge, { v -> vm.change { it.copy(keepGenderAge = v) } },
-                    help = "Tries up to 16 candidates and keeps the first with the same gender and an age within 6 years.",
+                    "Keep age", s.settings.keepAge, { v -> vm.change { it.copy(keepAge = v) } },
+                    help = "The new face stays within 6 years of the original's age. Gender, beard and glasses are always kept.",
                 )
                 Text("Identity", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
                 Choice(
@@ -250,3 +257,6 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
 }
 
 private fun pct(v: Float) = "${(v * 100).roundToInt()}%"
+
+/** What a replaced face kept from the original: gender, beard, glasses. */
+private fun keptLabel(f: FaceOutcome): String = kept(f).takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = " · ") ?: ""

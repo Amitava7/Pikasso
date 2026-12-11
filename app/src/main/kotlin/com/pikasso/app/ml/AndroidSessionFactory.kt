@@ -12,6 +12,7 @@ import android.util.Log
 import com.pikasso.app.BuildConfig
 import com.pikasso.app.data.BackendMode
 import com.pikasso.core.ml.ModelSpec
+import com.pikasso.core.ml.OrtTuning
 import com.pikasso.core.ml.SessionFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -89,17 +90,18 @@ class AndroidSessionFactory(
             val key = key(spec, file, backend)
             val known = decisions[key]
             if (known != null && !known.ok) continue
+            if (known == null && reference == null) {
+                // Measured (and its session closed) before the candidate opens, so a
+                // large model such as the 3.4 GB diffusion UNet is never loaded twice.
+                // A model that cannot be checked is not trusted on any accelerator.
+                reference = runCatching { Reference.measure(env, spec, file, openCpu(env, file)) }.getOrNull() ?: break
+            }
             val session = runCatching { open(env, file, backend) }.getOrElse { e ->
                 remember(key, BackendDecision(backend.name, false, error = e.message?.take(200)))
                 null
             } ?: continue
             if (known != null) return session.also { chose(spec, backend) }
-            val ref = reference ?: runCatching { Reference.measure(env, spec, file, openCpu(env, file)) }.getOrNull()
-            if (ref == null) { // cannot check it, so do not trust it
-                session.close()
-                break
-            }
-            reference = ref
+            val ref = reference!!
             val verdict = runCatching { ref.compare(env, session) }.getOrElse { e ->
                 BackendDecision(backend.name, false, error = e.message?.take(200))
             }
@@ -137,6 +139,7 @@ class AndroidSessionFactory(
     private fun open(env: OrtEnvironment, file: File, backend: Backend): OrtSession {
         val opts = OrtSession.SessionOptions()
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        OrtTuning.forSize(opts, file)
         when (backend) {
             Backend.QNN_HTP -> {
                 opts.addQnn(
@@ -165,6 +168,7 @@ class AndroidSessionFactory(
         val opts = OrtSession.SessionOptions()
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         opts.setIntraOpNumThreads(cpuThreads)
+        OrtTuning.forSize(opts, file)
         return env.createSession(file.absolutePath, opts)
     }
 

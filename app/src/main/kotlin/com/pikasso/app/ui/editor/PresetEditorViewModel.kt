@@ -96,7 +96,7 @@ class PresetEditorViewModel(app: Application, handle: SavedStateHandle) : Androi
         val new = next(old)
         if (new == old) return
         val identityChanged = new.difference != old.difference || new.seed != old.seed ||
-            new.keepGenderAge != old.keepGenderAge || new.identityMode != old.identityMode
+            new.keepAge != old.keepAge || new.identityMode != old.identityMode
         _state.update { it.copy(settings = new, locked = if (identityChanged) null else it.locked, canSave = if (identityChanged) false else it.canSave) }
         render()
     }

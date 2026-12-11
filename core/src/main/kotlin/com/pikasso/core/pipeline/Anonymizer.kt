@@ -5,23 +5,31 @@ import com.pikasso.core.composite.FaceLayer
 import com.pikasso.core.composite.FaceMask
 import com.pikasso.core.composite.FaceMasker
 import com.pikasso.core.composite.LayerKind
+import com.pikasso.core.composite.MaskConfig
 import com.pikasso.core.detect.DetectOptions
 import com.pikasso.core.detect.FaceDetector
 import com.pikasso.core.face.Attributes
 import com.pikasso.core.face.FaceAnalysis
+import com.pikasso.core.face.Gender
 import com.pikasso.core.face.HeadPose
 import com.pikasso.core.geometry.Affine
 import com.pikasso.core.geometry.Box
+import com.pikasso.core.geometry.FaceTemplates
 import com.pikasso.core.identity.AttributeEstimator
+import com.pikasso.core.identity.DonorBank
+import com.pikasso.core.identity.DonorDirections
 import com.pikasso.core.identity.Embeddings
-import com.pikasso.core.identity.FacialHair
 import com.pikasso.core.identity.FaceEmbedder
+import com.pikasso.core.identity.FacialHair
 import com.pikasso.core.identity.IdentityMixer
+import com.pikasso.core.identity.SkinTone
+import com.pikasso.core.identity.Traits
 import com.pikasso.core.image.Border
 import com.pikasso.core.image.FloatImage
 import com.pikasso.core.image.ImageOps
 import com.pikasso.core.image.IntArrayImage
 import com.pikasso.core.image.IntRect
+import com.pikasso.core.image.OverlayImage
 import com.pikasso.core.image.PixelImage
 import com.pikasso.core.pose.KeypointPoseEstimator
 import com.pikasso.core.pose.PoseEstimator
@@ -36,6 +44,7 @@ import com.pikasso.core.verify.IdentityVerifier
 import com.pikasso.core.verify.Verdict
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 /** The swappable stages. Build one with [PipelineFactory] or by hand in tests. */
 class PipelineModels(
@@ -47,6 +56,8 @@ class PipelineModels(
     val restorers: Map<RestorerKind, FaceRestorer>,
     val masker: FaceMasker,
     val verifier: IdentityVerifier,
+    /** Synthetic people new identities are rotated toward; without them, seeded random directions. */
+    val donors: DonorBank? = null,
 )
 
 data class PipelineConfig(
@@ -54,16 +65,28 @@ data class PipelineConfig(
     /** A face passes when its similarity to the original is below this. */
     val passThreshold: Float = 0.30f,
     /**
-     * Escalation keeps going while a face is at or above this, aiming for "not
-     * matched" rather than scraping under [passThreshold]; after the last
-     * escalation anything below [passThreshold] is accepted.
+     * The search aims for "not matched": the first candidate below this that
+     * keeps every trait wins. Failing that, the best candidate below
+     * [passThreshold] that keeps them is used.
      */
     val targetSimilarity: Float = 0.25f,
-    /** Re-renders with a bigger change before falling back to blur. */
+    /** Rounds of candidates after the first, each a few degrees further from the original, before falling back to blur. */
     val maxEscalations: Int = 2,
-    /** Seeded candidates tried for "Keep gender & age". */
-    val candidates: Int = 16,
+    /** Degrees added to "How different" per round. */
+    val escalationStepDeg: Float = 6f,
+    val maxThetaDeg: Float = 96f,
+    /** Seeded candidates rendered per round. */
+    val candidates: Int = 6,
+    /** "Keep age": the new face's age may differ by at most this many years. */
     val ageTolerance: Float = 6f,
+    /** How surely, beyond even odds, the new face must read as the original's gender. */
+    val genderMargin: Float = 0.15f,
+    /**
+     * Rotate bearded faces toward bearded donors. The original's beard is put
+     * back over the new face either way; a clean-shaven donor keeps the swap
+     * from painting stubble shadows of its own around it.
+     */
+    val beardedDonors: Boolean = false,
 )
 
 /** Progress callback: stage name and 0..1 overall progress. */
@@ -81,20 +104,35 @@ data class FaceOutcome(
     val renderer: String,
     val similarity: Float,
     val redetected: Boolean,
-    /** Renders tried: 1 means the first one passed. */
+    /** Candidates rendered: 1 means the first one passed. */
     val attempts: Int,
     /** True when no render passed and the face was blurred instead. */
     val blurred: Boolean,
     val original: Attributes?,
+    /** Gender and age of the finished face, as the classifier reads it. */
     val rendered: Attributes?,
     val candidate: Int,
     val thetaDeg: Float,
     val target: FloatArray,
     val skipped: Boolean = false,
+    /** What the face had to keep. */
+    val traits: Traits? = null,
+    /** True when the original's beard was put back over the new face. */
+    val beardRestored: Boolean = false,
+    /** Facial-hair change from the original to the finished face (0 = the same); null where it cannot be measured. */
+    val beardChange: Float? = null,
+    /** Why a face was blurred: it still resembled the original, or no new face kept its gender. */
+    val blurReason: BlurReason? = null,
 ) {
     val verdict get() = Verdict.of(similarity)
     val flagged get() = blurred
+
+    /** Whether the finished face reads as the original's gender (null when blurred, skipped or unknown). */
+    val genderKept: Boolean?
+        get() = if (blurred || skipped) null else rendered?.let { r -> traits?.let { (r.gender == Gender.MALE) == it.male } }
 }
+
+enum class BlurReason { RESEMBLES_ORIGINAL, GENDER }
 
 class AnonymizeResult(
     val faces: List<FaceOutcome>,
@@ -117,7 +155,23 @@ class PreparedPhoto(val image: PixelImage, val faces: List<FaceAnalysis>) {
     internal val renders = LruCache<String, RenderedFace>(48)
     internal val restores = LruCache<String, FloatImage>(48)
     internal val masks = LruCache<String, FaceMask>(32)
+    internal val info = LruCache<Int, FaceInfo>(64)
 }
+
+/** What the pipeline reads off one original face before replacing it. */
+internal class FaceInfo(
+    val traits: Traits,
+    val space: WorkSpace,
+    val labels: ByteArray?,
+    /** The five landmarks in [space] pixels. */
+    val keypoints: FloatArray,
+    /** Pixels whose colour says nothing about the skin tone: beard and glasses frames. */
+    val notSkin: FloatImage?,
+    /** Where the original's facial hair is, when it has a beard. */
+    val beard: FacialHair.Analysis?,
+    /** The original aligned to the ArcFace 128 layout, for facial-hair comparisons (null for profiles). */
+    val aligned128: FloatImage?,
+)
 
 internal class LruCache<K, V>(private val capacity: Int) {
     private val map = object : LinkedHashMap<K, V>(16, 0.75f, true) {
@@ -135,9 +189,19 @@ internal class LruCache<K, V>(private val capacity: Int) {
 
 /**
  * The whole anonymisation: detect, analyse, pick new identities, render,
- * restore, composite, verify, escalate, and blur whatever still fails.
+ * restore, composite, verify, and blur whatever still fails.
+ *
+ * Each face keeps its gender, beard and glasses (and, with "Keep age", its
+ * age bracket). New identities are rotated toward synthetic people who share
+ * those traits, and every candidate is checked on the finished, composited
+ * face before it is accepted: gender and age by the classifier, beard by
+ * comparing the moustache and chin with the original, and similarity to the
+ * original by ArcFace. The original's glasses frames and, where a swap
+ * paints over it, its beard are put back over the new face.
  */
 class Anonymizer(val models: PipelineModels, val config: PipelineConfig = PipelineConfig()) {
+
+    private val donorDirections = models.donors?.takeIf { it.size > 0 }?.let { DonorDirections(it) }
 
     // ---- analysis ----------------------------------------------------------------
 
@@ -157,6 +221,26 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             faces += FaceAnalysis(i, d, poseResult.pose, poseResult.landmarks68, embedding, attrs)
         }
         return PreparedPhoto(image, faces)
+    }
+
+    /** What [face] has to keep: gender, beard, glasses, age. */
+    fun traitsOf(photo: PreparedPhoto, face: FaceAnalysis): Traits = info(photo, face).traits
+
+    private fun info(photo: PreparedPhoto, face: FaceAnalysis): FaceInfo = photo.info.getOrPut(face.index) {
+        val space = models.renderers.choose(face).workSpace(face)
+        val crop = space.read(photo.image)
+        val mask = models.masker.build(crop, FloatImage.mask(crop.width, crop.height, 1f), MaskConfig(), space.aligned, eyesIn(space, face))
+        val kps = keypointsIn(space, face)
+        val beard = mask.labels?.let { FacialHair.analyse(crop, it, kps) }
+        val maleProbability = face.attributes?.maleProbability
+        val beardKept = beard?.takeIf { Traits.of(maleProbability, null, it, false).beard }
+        val notSkin = listOfNotNull(beardKept?.mask, mask.frames).takeIf { it.isNotEmpty() }?.let { masks ->
+            FloatImage(crop.width, crop.height, 1, FloatArray(crop.plane) { i -> masks.maxOf { it.data[i] } })
+        }
+        val skin = mask.labels?.let { SkinTone.measure(crop, it, kps, notSkin) }
+        val traits = Traits.of(maleProbability, face.attributes?.age, beard, mask.glasses, skin)
+        val aligned = if (space.aligned) aligned128(photo.image, face) else null
+        FaceInfo(traits, space, mask.labels, kps, notSkin, beard?.takeIf { traits.beard }, aligned)
     }
 
     // ---- anonymisation -------------------------------------------------------------
@@ -183,64 +267,71 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         }.sortedByDescending { it.box.area }
 
         var lockedTarget = locked?.let { Embeddings.normalised(it) }
-        val plans = LinkedHashMap<Int, FacePlan>()
+        val chosen = LinkedHashMap<Int, Evaluated>()
         val layers = LinkedHashMap<Int, FaceLayer>()
         val total = max(1, selected.size)
         val painted = ArrayList<IntRect>()
+        // Donors other faces in this photo already use: nobody gets a twin.
+        val used = HashSet<Int>()
+
+        if (settings.identityMode == IdentityMode.SAME_FAKE && lockedTarget == null && selected.isNotEmpty()) {
+            progress?.onProgress("Creating the fake person", 0.1f)
+            lockedTarget = bootstrapIdentity(photo, selected.first(), settings, cancel)
+        }
 
         for ((n, face) in selected.withIndex()) {
             if (cancel()) throw CancelledException()
-            val base = 0.15f + 0.6f * n / total
-            progress?.onProgress("Replacing face ${n + 1} of ${selected.size}", base)
+            progress?.onProgress("Replacing face ${n + 1} of ${selected.size}", 0.15f + 0.6f * n / total)
             val t0 = System.nanoTime()
-            val plan = if (settings.identityMode == IdentityMode.SAME_FAKE) {
-                val fixed = lockedTarget
-                if (fixed != null) {
-                    FacePlan(face, fixed, -1, settings.difference, locked = true)
-                } else {
-                    // No preset yet: derive the locked identity from the main face.
-                    choosePlan(photo, face, settings, cancel).also { lockedTarget = it.target }.copy(locked = true)
-                }
+            val fixed = lockedTarget
+            val ev = if (settings.identityMode == IdentityMode.SAME_FAKE && fixed != null) {
+                lockedPlan(photo, face, fixed, settings, cancel, used)
             } else {
-                choosePlan(photo, face, settings, cancel)
+                choosePlan(photo, face, settings, cancel, used)
             }
-            plans[face.index] = plan
-            layers[face.index] = buildLayer(photo, plan, settings, level = 0)
+            used += ev.plan.donors
+            chosen[face.index] = ev
+            ev.layer?.let { layers[face.index] = it }
             timings["face${face.index}"] = (System.nanoTime() - t0) / 1_000_000
         }
 
-        // Paint, verify, escalate.
+        // Paint, verify, search further where the finished photo disagrees with the preview.
         progress?.onProgress("Checking", 0.8f)
         repaint(photo.image, output, layers.values, settings, painted)
         val outcomes = LinkedHashMap<Int, FaceOutcome>()
         for (face in selected) {
             if (cancel()) throw CancelledException()
-            var plan = plans.getValue(face.index)
+            var ev = chosen.getValue(face.index)
             var check = models.verifier.verify(output, face)
-            var attempts = 1
-            var level = 0
-            while (check.similarity >= config.targetSimilarity && level < config.maxEscalations) {
-                level++
-                attempts++
+            var attempts = ev.tries
+            while (ev.layer != null && check.similarity >= config.targetSimilarity && ev.searched < config.maxEscalations) {
                 progress?.onProgress("Face ${face.index + 1} still resembles the original, changing it more", 0.85f)
-                plan = escalate(plan, level)
-                layers[face.index] = buildLayer(photo, plan, settings, level)
+                ev = choosePlan(photo, face, settings, cancel, used, fromRound = ev.searched + 1)
+                attempts += ev.tries
+                used += ev.plan.donors
+                val layer = ev.layer
+                if (layer != null) layers[face.index] = layer else layers.remove(face.index)
                 repaint(photo.image, output, layers.values, settings, painted)
                 check = models.verifier.verify(output, face)
             }
-            var blurred = false
-            if (check.similarity >= config.passThreshold) {
+            chosen[face.index] = ev
+            val reason = when {
+                ev.layer == null || !ev.genderOk -> BlurReason.GENDER
+                check.similarity >= config.passThreshold -> BlurReason.RESEMBLES_ORIGINAL
+                else -> null
+            }
+            if (reason != null) {
                 layers[face.index] = blurLayer(photo, face, settings)
                 repaint(photo.image, output, layers.values, settings, painted)
                 check = models.verifier.verify(output, face)
-                blurred = true
             }
             outcomes[face.index] = FaceOutcome(
                 index = face.index, box = face.box, pose = face.pose,
-                renderer = if (blurred) "blur" else models.renderers.choose(face).id,
-                similarity = check.similarity, redetected = check.redetected, attempts = attempts, blurred = blurred,
-                original = face.attributes, rendered = plan.renderedAttributes,
-                candidate = plan.candidate, thetaDeg = plan.thetaDeg, target = plan.target,
+                renderer = if (reason != null) "blur" else models.renderers.choose(face).id,
+                similarity = check.similarity, redetected = check.redetected, attempts = attempts, blurred = reason != null,
+                original = face.attributes, rendered = null,
+                candidate = ev.plan.candidate, thetaDeg = ev.plan.thetaDeg, target = ev.plan.target,
+                traits = info(photo, face).traits, beardRestored = reason == null && ev.beardRestored, blurReason = reason,
             )
         }
         // Painting a later face can touch an earlier one; re-check everything once at the end.
@@ -253,16 +344,28 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
                 layers[face.index] = blurLayer(photo, face, settings)
                 repaint(photo.image, output, layers.values, settings, painted)
                 val after = models.verifier.verify(output, face)
-                outcomes[face.index] = o.copy(blurred = true, renderer = "blur", similarity = after.similarity, redetected = after.redetected)
+                outcomes[face.index] = o.copy(
+                    blurred = true, renderer = "blur", similarity = after.similarity, redetected = after.redetected,
+                    beardRestored = false, blurReason = BlurReason.RESEMBLES_ORIGINAL,
+                )
             } else {
                 outcomes[face.index] = o.copy(similarity = check.similarity, redetected = check.redetected)
             }
+        }
+        // What the finished faces kept, measured on the output itself.
+        for (face in selected) {
+            val o = outcomes.getValue(face.index)
+            if (o.blurred) continue
+            val after = models.attributes?.estimate(output, face.box, face.pose.roll)
+            val before = info(photo, face).aligned128
+            val change = before?.let { FacialHair.cost(it, aligned128(output, face)) }
+            outcomes[face.index] = o.copy(rendered = after, beardChange = change)
         }
         val skipped = faces.filter { it.index !in outcomes }.map {
             FaceOutcome(it.index, it.box, it.pose, "none", 1f, true, 0, false, it.attributes, null, -1, 0f, it.embedding, skipped = true)
         }
         progress?.onProgress("Done", 1f)
-        val lockOut = lockedTarget ?: primary?.let { p -> plans[p.index]?.target }
+        val lockOut = lockedTarget ?: primary?.let { p -> chosen[p.index]?.plan?.target }
         return AnonymizeResult((outcomes.values + skipped).sortedBy { it.index }, lockOut, primary?.index, timings)
     }
 
@@ -281,122 +384,252 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         val candidate: Int,
         val thetaDeg: Float,
         val locked: Boolean = false,
-        val renderedAttributes: Attributes? = null,
         val seed: Long = 0,
+        /** Search round (0 first); also the renderer's escalation level. */
+        val round: Int = 0,
+        /** Synthetic donors the target was rotated toward. */
+        val donors: List<Int> = emptyList(),
     )
 
+    /** One candidate, rendered and measured on the composited face. */
+    internal class Evaluated(
+        val plan: FacePlan,
+        /** Null when the candidate was rejected before its layer was finished. */
+        val layer: FaceLayer?,
+        val attributes: Attributes?,
+        val similarity: Float,
+        val beardChange: Float?,
+        val genderOk: Boolean,
+        val ageOk: Boolean,
+        val beardOk: Boolean,
+        val beardRestored: Boolean,
+        /** The new face's skin tone, before colour matching, is close to the original's. */
+        val skinOk: Boolean = true,
+        /** Candidates the search rendered up to and including this one. */
+        var tries: Int = 1,
+        /** The last round the search that chose this candidate went through. */
+        var searched: Int = plan.round,
+    ) {
+        val keepsTraits get() = layer != null && genderOk && ageOk && beardOk && skinOk
+
+        fun accepted(target: Float) = keepsTraits && similarity < target
+
+        /** For when nothing is accepted: gender first, then passing at all, then skin tone, beard, age and similarity. */
+        fun betterThan(o: Evaluated, pass: Float): Boolean {
+            fun rank(e: Evaluated) = listOf(e.layer != null && e.genderOk, e.similarity < pass, e.skinOk, e.beardOk, e.ageOk)
+            val a = rank(this)
+            val b = rank(o)
+            for (i in a.indices) if (a[i] != b[i]) return a[i]
+            return similarity < o.similarity
+        }
+    }
+
     /**
-     * Picks the new identity for one face. Seeded candidates are tried in
-     * order; the first that keeps the face's facial hair (or lack of it) and,
-     * with "Keep gender & age" on, reads as the same gender within the age
-     * tolerance wins. If none does, the closest one is used. Deterministic for
-     * a given seed. Facial hair is judged on the renderer's raw output, so
-     * candidates that fail it cost one small inference, not a restore.
+     * Picks the new identity for one face. Each round renders seeded
+     * candidates at "How different" plus a few degrees per round, toward the
+     * face's nearest synthetic donors, and judges each on the composited
+     * face: the first that keeps gender, beard and (with "Keep age") age and
+     * reaches the target similarity wins. Failing that, the best candidate
+     * that keeps the traits and passes at all ends the search after its
+     * round; failing that too, the best candidate is returned and the caller
+     * blurs it. Deterministic for a given seed.
      */
-    private fun choosePlan(photo: PreparedPhoto, face: FaceAnalysis, settings: AnonymizeSettings, cancel: () -> Boolean): FacePlan {
-        val theta = settings.difference
-        val seed = settings.seed
-        val attrsModel = models.attributes
-        val orig = face.attributes
-        val checkAttributes = settings.keepGenderAge && attrsModel != null && orig != null
-        var best: FacePlan? = null
-        var bestScore = Float.MAX_VALUE
-        for (k in 0 until config.candidates) {
+    private fun choosePlan(
+        photo: PreparedPhoto, face: FaceAnalysis, settings: AnonymizeSettings, cancel: () -> Boolean,
+        used: Set<Int>, fromRound: Int = 0,
+    ): Evaluated {
+        val traits = info(photo, face).traits
+        val renderer = models.renderers.choose(face)
+        val perRound = minOf(config.candidates, renderer.maxCandidates).coerceAtLeast(1)
+        var best: Evaluated? = null
+        var tries = 0
+        for (round in fromRound..config.maxEscalations) {
+            val theta = min(settings.difference + round * config.escalationStepDeg, config.maxThetaDeg)
+            for (j in 0 until perRound) {
+                if (cancel()) throw CancelledException()
+                // Later rounds slide on through the donors as well as turning further.
+                val k = round * ((perRound + 1) / 2) + j
+                val ev = evaluate(photo, candidatePlan(face, traits, settings.seed, k, theta, used, round), settings, traits)
+                tries++
+                if (ev.accepted(config.targetSimilarity)) return ev.also { it.tries = tries; it.searched = round }
+                if (best == null || ev.betterThan(best, config.passThreshold)) best = ev
+            }
+            val b = best
+            if (b != null && b.keepsTraits && b.similarity < config.passThreshold) return b.also { it.tries = tries; it.searched = round }
+        }
+        return best!!.also { it.tries = tries; it.searched = config.maxEscalations }
+    }
+
+    private fun candidatePlan(face: FaceAnalysis, traits: Traits, seed: Long, k: Int, theta: Float, used: Set<Int>, round: Int): FacePlan {
+        val dir = donorDirections?.direction(
+            face.embedding, traits.male, traits.beard && config.beardedDonors, seed, k, used, traits.skin, traits.age,
+        )
+        return if (dir != null) {
+            FacePlan(face, IdentityMixer.rotateAway(face.embedding, dir.vector, theta), k, theta, seed = seed, round = round, donors = dir.donorIds)
+        } else {
+            FacePlan(face, IdentityMixer.target(face.embedding, seed, k, theta), k, theta, seed = seed, round = round)
+        }
+    }
+
+    /**
+     * "Same fake person in every photo": the locked identity, pushed a little
+     * further from this face if it resembles it. A face of the other gender
+     * than the fake (or one the fake cannot be made unrecognisable on) gets a
+     * fake of its own instead: gender is never changed.
+     */
+    private fun lockedPlan(
+        photo: PreparedPhoto, face: FaceAnalysis, locked: FloatArray, settings: AnonymizeSettings,
+        cancel: () -> Boolean, used: Set<Int>,
+    ): Evaluated {
+        val traits = info(photo, face).traits
+        var best: Evaluated? = null
+        var tries = 0
+        for ((round, maxCos) in listOf<Float?>(null, 0.10f, -0.15f).withIndex()) {
             if (cancel()) throw CancelledException()
-            val target = IdentityMixer.target(face.embedding, seed, k, theta)
-            val plan = FacePlan(face, target, k, theta, seed = seed)
-            val hair = facialHairCost(photo, plan)
-            val hairOk = hair <= FacialHair.TOLERANCE
-            if (!checkAttributes) {
-                if (hairOk) return plan
-                if (hair < bestScore) { bestScore = hair; best = plan }
-                continue
-            }
-            if (!hairOk) {
-                // Only a fallback: judged on facial hair alone, behind any candidate that was fully checked.
-                val score = 1000f + hair
-                if (score < bestScore) { bestScore = score; best = plan }
-                continue
-            }
-            val layer = buildLayer(photo, plan, settings, level = 0)
-            val got = attributesOf(photo.image, face, layer)
-            val sameGender = got.gender == orig!!.gender
-            val ageGap = abs(got.age - orig.age)
-            val withAttrs = plan.copy(renderedAttributes = got)
-            if (sameGender && ageGap <= config.ageTolerance) return withAttrs
-            val score = ageGap + (if (sameGender) 0f else 100f) + hair * 10f
-            if (score < bestScore) {
-                bestScore = score
-                best = withAttrs
-            }
+            val target = if (maxCos == null) locked else IdentityMixer.pushAway(locked, face.embedding, maxCos)
+            val plan = FacePlan(face, target, -1, IdentityMixer.angleDeg(target, face.embedding), locked = true, seed = settings.seed, round = round)
+            val ev = evaluate(photo, plan, settings, traits)
+            tries++
+            if (!ev.genderOk) break
+            if (ev.accepted(config.targetSimilarity)) return ev.also { it.tries = tries; it.searched = config.maxEscalations }
+            if (best == null || ev.betterThan(best, config.passThreshold)) best = ev
         }
-        val chosen = best!!
-        if (checkAttributes && chosen.renderedAttributes == null) {
-            return chosen.copy(renderedAttributes = attributesOf(photo.image, face, buildLayer(photo, chosen, settings, level = 0)))
+        val b = best
+        if (b != null && b.genderOk && b.layer != null && b.similarity < config.passThreshold) {
+            // Kept as the locked fake: a further search would hand this face an identity of its own.
+            return b.also { it.tries = tries; it.searched = config.maxEscalations }
         }
-        return chosen
+        return choosePlan(photo, face, settings, cancel, used).also { it.tries += tries }
     }
 
-    /** How much a candidate changes the face's facial hair, from the renderer's raw output (0 when it cannot tell). */
-    private fun facialHairCost(photo: PreparedPhoto, plan: FacePlan): Float {
-        val rendered = render(photo, plan)
-        val before = rendered.alignedBefore ?: return 0f
-        val after = rendered.alignedAfter ?: return 0f
-        return FacialHair.cost(before, after)
+    /**
+     * The fake person for "same fake person in every photo", made from the
+     * main face: its new identity is chosen as usual, rendered, and then
+     * *measured*. The swapper reproduces the embedding of a real rendered face
+     * far more faithfully than a raw rotated target, so locking the measured
+     * identity is what makes the fake look like the same person on every
+     * photo and at every angle. It is kept well away from the setup face.
+     */
+    private fun bootstrapIdentity(photo: PreparedPhoto, face: FaceAnalysis, settings: AnonymizeSettings, cancel: () -> Boolean): FloatArray {
+        val ev = choosePlan(photo, face, settings, cancel, emptySet())
+        val layer = ev.layer ?: return ev.plan.target
+        val scratch = OverlayImage(photo.image)
+        Compositor.paint(photo.image, scratch, listOf(layer), settings.realism.grain)
+        val measured = Embeddings.normalised(models.embedder.embed(scratch, face.keypoints))
+        return if (Embeddings.dot(measured, face.embedding) > BOOTSTRAP_MAX_COS) {
+            IdentityMixer.pushAway(measured, face.embedding, BOOTSTRAP_MAX_COS)
+        } else measured
     }
 
-    private fun render(photo: PreparedPhoto, plan: FacePlan, level: Int = 0): RenderedFace {
+    /**
+     * Renders [plan] and measures it on the composited face. A swap whose raw
+     * output already reads as the wrong gender is rejected before the
+     * (expensive) restore.
+     */
+    private fun evaluate(photo: PreparedPhoto, plan: FacePlan, settings: AnonymizeSettings, traits: Traits): Evaluated {
+        val face = plan.face
+        val rendered = render(photo, plan, plan.round, traits)
+        if (models.attributes != null && rendered.needsRestore) {
+            val raw = buildLayer(photo, plan, settings, plan.round, traits, restore = false).first
+            val quick = attributesOf(photo.image, face, raw)
+            if (clearlyWrongGender(quick, traits)) {
+                return Evaluated(plan, null, quick, 1f, null, genderOk = false, ageOk = false, beardOk = false, beardRestored = false)
+            }
+        }
+        val (layer, beardRestored) = buildLayer(photo, plan, settings, plan.round, traits)
+        val attrs = models.attributes?.let { attributesOf(photo.image, face, layer) }
+        val similarity = similarityOf(photo.image, face, layer)
+        val before = info(photo, face).aligned128
+        val change = if (before != null && rendered.space.aligned) {
+            FacialHair.cost(before, Anonymizer.previewThrough(photo.image, layer, alignment128(face), ALIGNED))
+        } else null
+        val ageOk = !settings.keepAge || attrs == null || traits.age == null || abs(attrs.age - traits.age) <= config.ageTolerance
+        val info = info(photo, face)
+        val newSkin = if (traits.skin != null && info.labels != null && rendered.space.aligned == info.space.aligned) {
+            SkinTone.measure(rendered.image, info.labels, info.keypoints, info.notSkin)
+        } else null
+        val skinDistance = newSkin?.let { SkinTone.distance(it, traits.skin!!) }
+        val skinOk = skinDistance == null || skinDistance <= SkinTone.MATCH
+        debug {
+            "  face %d round %d cand %d donors %s: sim %.3f male %.2f age %.0f skin %s hair %s%s".format(
+                face.index, plan.round, plan.candidate, plan.donors, similarity, attrs?.maleProbability ?: -1f, attrs?.age ?: -1f,
+                skinDistance?.let { "%.2f".format(it) } ?: "-", change?.let { "%+.2f".format(it) } ?: "-", if (beardRestored) " (beard restored)" else "",
+            )
+        }
+        return Evaluated(
+            plan, layer, attrs, similarity, change,
+            genderOk = genderOk(attrs, traits), ageOk = ageOk,
+            beardOk = change == null || change <= if (beardRestored) FacialHair.TOLERANCE_RESTORED else FacialHair.TOLERANCE,
+            beardRestored = beardRestored, skinOk = skinOk,
+        )
+    }
+
+    /** The finished face must read as the original's gender, by a margin no larger than the original's own. */
+    private fun genderOk(got: Attributes?, traits: Traits): Boolean {
+        got ?: return true
+        val margin = min(config.genderMargin, (abs(traits.maleProbability - 0.5f) - 0.05f).coerceAtLeast(0f))
+        return if (traits.male) got.maleProbability >= 0.5f + margin else got.maleProbability <= 0.5f - margin
+    }
+
+    private fun clearlyWrongGender(got: Attributes, traits: Traits): Boolean =
+        if (traits.male) got.maleProbability < 0.25f && traits.maleProbability > 0.6f
+        else got.maleProbability > 0.75f && traits.maleProbability < 0.4f
+
+    private fun render(photo: PreparedPhoto, plan: FacePlan, level: Int, traits: Traits?): RenderedFace {
         val renderer = models.renderers.choose(plan.face)
         return photo.renders.getOrPut(renderKey(plan, level)) {
-            renderer.render(RenderRequest(photo.image, plan.face, plan.target, level, plan.seed))
+            renderer.render(RenderRequest(photo.image, plan.face, plan.target, level, plan.seed, traits))
         }
     }
 
     private fun renderKey(plan: FacePlan, level: Int) =
         key(plan.face, plan.target) + ":" + models.renderers.choose(plan.face).id + ":" + level
 
-    /** A bigger change for a face that still resembles the original. */
-    private fun escalate(plan: FacePlan, level: Int): FacePlan {
-        val e = plan.face.embedding
-        return if (plan.locked) {
-            // Keep as much of the locked identity as possible, just further from this face.
-            val maxCos = if (level == 1) 0.10f else -0.15f
-            val pushed = IdentityMixer.pushAway(plan.target, e, maxCos)
-            plan.copy(target = pushed, thetaDeg = IdentityMixer.angleDeg(pushed, e))
-        } else {
-            val theta = if (level == 1) (max(plan.thetaDeg, 60f) + 25f).coerceAtMost(115f) else 140f
-            val dir = IdentityMixer.direction(e, plan.seed, max(0, plan.candidate))
-            plan.copy(target = IdentityMixer.rotateAway(e, dir, theta), thetaDeg = theta)
-        }
-    }
-
     // ---- rendering ----------------------------------------------------------------
 
     private fun key(face: FaceAnalysis, target: FloatArray) = "${face.index}:${target.contentHashCode()}"
 
-    /** Render, restore, colour-match and mask one face into a paintable layer. */
-    private fun buildLayer(photo: PreparedPhoto, plan: FacePlan, settings: AnonymizeSettings, level: Int): FaceLayer {
+    /**
+     * Render, restore, colour-match and mask one face into a paintable layer.
+     * The original's glasses frames are cut out of the paste mask, and so,
+     * for a face with a beard, is its beard: the new face shows between them.
+     * Returns the layer and whether a beard was put back.
+     */
+    private fun buildLayer(
+        photo: PreparedPhoto, plan: FacePlan, settings: AnonymizeSettings, level: Int, traits: Traits,
+        restore: Boolean = true,
+    ): Pair<FaceLayer, Boolean> {
         val face = plan.face
         val r = settings.realism
         val rk = renderKey(plan, level)
-        val rendered = render(photo, plan, level)
-        // Escalation leans on the restorer: lower fidelity invents more of its own detail.
-        val fidelity = (r.fidelity - 0.25f * level).coerceIn(0f, 1f)
-        val strength = if (level > 0) max(r.restoreStrength, 0.85f) else r.restoreStrength
+        val rendered = render(photo, plan, level, traits)
         val restorer = models.restorers[r.restorer]
-        val restored = if (restorer != null && rendered.needsRestore && rendered.space.aligned && strength > 0f) {
-            val raw = photo.restores.getOrPut("$rk:${r.restorer}:$fidelity") { restorer.restore(rendered.image, fidelity) }
-            rendered.image.copy().mixWith(raw, strength)
+        val restored = if (restore && restorer != null && rendered.needsRestore && rendered.space.aligned && r.restoreStrength > 0f) {
+            val raw = photo.restores.getOrPut("$rk:${r.restorer}:${r.fidelity}") { restorer.restore(rendered.image, r.fidelity) }
+            rendered.image.copy().mixWith(raw, r.restoreStrength)
         } else rendered.image
         val original = rendered.space.read(photo.image)
-        val maskCfg = r.maskConfig(extraGrow = 0.25f * level)
-        val mask = photo.masks.getOrPut("${face.index}:${rendered.space.aligned}:$maskCfg") {
-            models.masker.build(original, coverage = FloatImage.mask(original.width, original.height, 1f), maskCfg, rendered.space.aligned)
+        val info = info(photo, face)
+        val sameSpace = info.space.aligned == rendered.space.aligned && info.space.size == rendered.space.size
+        val maskCfg = r.maskConfig(extraGrow = 0.15f * level)
+        val mask = photo.masks.getOrPut("${face.index}:${rendered.rendererId}:${rendered.space.aligned}:$maskCfg") {
+            models.masker.build(
+                original, coverage = FloatImage.mask(original.width, original.height, 1f), maskCfg, rendered.space.aligned,
+                eyesIn(rendered.space, face), labels = if (sameSpace) info.labels else null,
+            )
         }
-        val alpha = mask.alpha.copy()
-        for (i in alpha.data.indices) alpha.data[i] = minOf(alpha.data[i], rendered.coverage.data[i])
-        val coloured = Compositor.colourMatch(restored, original, mask.skin, r.skinToneMatch)
-        return FaceLayer(rendered.space, coloured, alpha, LayerKind.RENDERED, layerSeed(plan, face), face.box.area)
+        val alpha = if (rendered.ownsMask) rendered.coverage.copy() else mask.alpha.copy()
+        if (!rendered.ownsMask) for (i in alpha.data.indices) alpha.data[i] = minOf(alpha.data[i], rendered.coverage.data[i])
+        else mask.frames?.let { f -> for (i in alpha.data.indices) alpha.data[i] *= 1f - f.data[i] }
+        // Renderers that choose their own area (profile inpainting) redraw the beard instead.
+        val beard = info.beard?.takeIf { sameSpace && !rendered.ownsMask && it.mask.width == alpha.width }
+        if (beard != null) for (i in alpha.data.indices) alpha.data[i] *= 1f - beard.mask.data[i]
+        // Skin statistics from skin only: a beard parsed as skin would drag the new face toward its colour.
+        val skinMask = info.notSkin?.takeIf { sameSpace && it.width == mask.skin.width }?.let { ns ->
+            FloatImage(mask.skin.width, mask.skin.height, 1, FloatArray(mask.skin.plane) { mask.skin.data[it] * (1f - ns.data[it]) })
+        } ?: mask.skin
+        val coloured = Compositor.colourMatch(restored, original, skinMask, r.skinToneMatch)
+        return FaceLayer(rendered.space, coloured, alpha, LayerKind.RENDERED, layerSeed(plan, face), face.box.area) to (beard != null)
     }
 
     private fun blurLayer(photo: PreparedPhoto, face: FaceAnalysis, settings: AnonymizeSettings): FaceLayer {
@@ -421,14 +654,51 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         Compositor.paint(original, output, layers.toList(), settings.realism.grain)
     }
 
-    /** Gender and age as the genderage model sees the face with [layer] painted in. */
+    /** Gender and age as the classifier sees the face with [layer] painted in, read exactly like the original was. */
     private fun attributesOf(image: PixelImage, face: FaceAnalysis, layer: FaceLayer): Attributes {
         val est = models.attributes!!
-        val crop = est.cropFor(face.box, face.pose.roll)
-        return est.estimateCrop(previewThrough(image, layer, crop, est.cropSize, est.residualShrink))
+        return est.estimateViews(est.views(face.box, face.pose.roll).map { previewThrough(image, layer, it, est.cropSize, est.residualShrink) })
+    }
+
+    /** ArcFace similarity to the original of the face with [layer] painted in, at the original landmarks. */
+    private fun similarityOf(image: PixelImage, face: FaceAnalysis, layer: FaceLayer): Float {
+        val crop = FaceTemplates.align(face.keypoints, FaceTemplates.arcface(ARCFACE))
+        return Embeddings.dot(models.embedder.embedAligned(previewThrough(image, layer, crop, ARCFACE)), face.embedding)
+    }
+
+    private fun alignment128(face: FaceAnalysis): Affine = FaceTemplates.align(face.keypoints, FaceTemplates.arcface(ALIGNED))
+
+    private fun aligned128(image: PixelImage, face: FaceAnalysis): FloatImage =
+        ImageOps.warpFromPixels(image, alignment128(face), ALIGNED, ALIGNED, Border.CONSTANT)
+
+    private fun eyesIn(space: WorkSpace, face: FaceAnalysis): FloatArray {
+        val k = keypointsIn(space, face)
+        return floatArrayOf(k[0], k[1], k[2], k[3])
+    }
+
+    private fun keypointsIn(space: WorkSpace, face: FaceAnalysis): FloatArray {
+        val k = face.keypoints
+        val m = space.toWork
+        return FloatArray(10) { i ->
+            val x = k[i - i % 2].toDouble()
+            val y = k[i - i % 2 + 1].toDouble()
+            (if (i % 2 == 0) m.mapX(x, y) else m.mapY(x, y)).toFloat()
+        }
+    }
+
+    private fun debug(message: () -> String) {
+        if (DEBUG) println(message())
     }
 
     companion object {
+        /** The locked fake may resemble the face it was made from at most this much. */
+        const val BOOTSTRAP_MAX_COS = 0.10f
+
+        private val DEBUG = System.getProperty("pikasso.debug") != null
+
+        private const val ARCFACE = 112
+        private const val ALIGNED = 128
+
         /**
          * The photo seen through [crop] (photo to crop pixels) with [layer]
          * blended in, filtered exactly like a crop of the finished photo would be,

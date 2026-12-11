@@ -22,7 +22,25 @@ class CpuSessionFactory(private val intraOpThreads: Int = 0) : SessionFactory {
         val opts = OrtSession.SessionOptions()
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         if (intraOpThreads > 0) opts.setIntraOpNumThreads(intraOpThreads)
+        OrtTuning.forSize(opts, file)
         return env.createSession(file.absolutePath, opts)
+    }
+}
+
+object OrtTuning {
+    /** Models above this size (the diffusion UNet) trade a little speed for memory. */
+    const val LARGE_MODEL_BYTES = 1_000_000_000L
+
+    /**
+     * ONNX Runtime's CPU arena grows in powers of two and keeps what it took,
+     * and memory patterns pre-plan every activation buffer: on a 3.4 GB UNet
+     * together they add gigabytes. Plain allocation keeps the peak close to
+     * the weights plus one pass's activations.
+     */
+    fun forSize(opts: OrtSession.SessionOptions, file: File) {
+        if (file.length() < LARGE_MODEL_BYTES) return
+        opts.setCPUArenaAllocator(false)
+        opts.setMemoryPatternOptimization(false)
     }
 }
 

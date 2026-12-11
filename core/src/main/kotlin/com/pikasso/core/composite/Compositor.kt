@@ -29,6 +29,8 @@ class FaceLayer(
     val seed: Long,
     /** Painting order: smaller faces first so nearer (bigger) faces end up on top. */
     val order: Float,
+    /** For [LayerKind.BLURRED]: Gaussian sigma in work-space pixels, applied to the photo as painted. */
+    val blurSigma: Float = 0f,
 ) {
     /** Photo rectangle the layer can touch. */
     fun bounds(imageW: Int, imageH: Int): IntRect {
@@ -101,11 +103,66 @@ object Compositor {
      * rendered result are blurred to the same softness first.
      */
     fun paint(original: PixelImage, output: PixelImage, layers: List<FaceLayer>, grain: Float) {
-        for (layer in layers.sortedBy { it.order }) {
+        val sorted = layers.sortedBy { it.order }
+        for (layer in sorted) {
+            if (layer.kind != LayerKind.RENDERED) continue
             val rect = layer.bounds(output.width, output.height)
             if (rect.isEmpty) continue
             paintLayer(original, output, layer, rect, grain)
         }
+        // Blurs go last and blur the photo as painted so far, so a blur that
+        // overlaps a neighbour can never bring back that neighbour's original
+        // face. Rendered faces are kept out of blurs altogether: they are
+        // already anonymous, and smearing one would only leave a visible seam.
+        val rendered = sorted.filter { it.kind == LayerKind.RENDERED }
+        for (layer in sorted) {
+            if (layer.kind != LayerKind.BLURRED) continue
+            val rect = layer.bounds(output.width, output.height)
+            if (rect.isEmpty) continue
+            paintBlur(original, output, layer, rect, grain, rendered)
+        }
+    }
+
+    /** [layer]'s alpha resampled into the photo rectangle [rect]. */
+    private fun alphaIn(layer: FaceLayer, rect: IntRect): FloatImage {
+        val regionToLayer = layer.space.toWork.after(Affine.translate(rect.x.toDouble(), rect.y.toDouble()))
+        return ImageOps.warpAffine(layer.alpha, regionToLayer.inverse(), rect.width, rect.height, Border.CONSTANT, 0f)
+    }
+
+    private fun paintBlur(
+        original: PixelImage, output: PixelImage, layer: FaceLayer, rect: IntRect, grain: Float, keepOut: List<FaceLayer>,
+    ) {
+        val sigma = (layer.blurSigma / layer.space.toWork.scale).toFloat().coerceAtLeast(0.5f)
+        val pad = ceil(3f * sigma).toInt()
+        val outer = IntRect(rect.x - pad, rect.y - pad, rect.x2 + pad, rect.y2 + pad).intersect(IntRect(0, 0, output.width, output.height))
+        val blurredOuter = ImageOps.gaussianBlur(output.readRegion(outer), sigma)
+        val face = FloatImage(rect.width, rect.height, 3)
+        val dx = rect.x - outer.x
+        val dy = rect.y - outer.y
+        for (c in 0 until 3) for (y in 0 until rect.height) {
+            System.arraycopy(blurredOuter.data, c * blurredOuter.plane + (y + dy) * outer.width + dx, face.data, c * face.plane + y * rect.width, rect.width)
+        }
+        val a = alphaIn(layer, rect)
+        for (n in keepOut) {
+            if (n.bounds(output.width, output.height).intersect(rect).isEmpty) continue
+            val na = alphaIn(n, rect)
+            for (i in a.data.indices) a.data[i] *= 1f - na.data[i].coerceIn(0f, 1f)
+        }
+        val orig = original.readRegion(rect)
+        val cur = output.readRegion(rect)
+        val core = FloatImage(rect.width, rect.height, 1)
+        for (i in a.data.indices) core.data[i] = if (a.data[i] > 0.6f) 1f else 0f
+        if (grain > 0f && core.data.count { it > 0f } > 64) addGrain(face, orig, core, grain, layer.seed)
+        val p = face.plane
+        for (c in 0 until 3) {
+            val o = c * p
+            for (i in 0 until p) {
+                val m = a.data[i]
+                if (m <= 0f) continue
+                cur.data[o + i] = cur.data[o + i] * (1f - m) + face.data[o + i] * m
+            }
+        }
+        output.writeRegion(cur, rect.x, rect.y)
     }
 
     private fun paintLayer(original: PixelImage, output: PixelImage, layer: FaceLayer, rect: IntRect, grain: Float) {
@@ -234,7 +291,8 @@ object Compositor {
     fun blurLayer(original: FloatImage, space: WorkSpace, seed: Long, order: Float): FaceLayer {
         val n = original.width
         val faceSize = n / 1.5f
-        val blurred = ImageOps.gaussianBlur(original, faceSize / 7f)
+        val sigma = faceSize / 7f
+        val blurred = ImageOps.gaussianBlur(original, sigma)
         val alpha = FloatImage(n, n, 1)
         val cx = n / 2f
         val cy = n / 2f
@@ -246,7 +304,7 @@ object Compositor {
             alpha.data[y * n + x] = if (dx * dx + dy * dy <= 1f) 1f else 0f
         }
         val soft = ImageOps.gaussianBlur(alpha, faceSize / 20f)
-        return FaceLayer(space, blurred, soft, LayerKind.BLURRED, seed, order)
+        return FaceLayer(space, blurred, soft, LayerKind.BLURRED, seed, order, blurSigma = sigma)
     }
 
     fun min3(a: Float, b: Float, c: Float) = min(a, min(b, c))

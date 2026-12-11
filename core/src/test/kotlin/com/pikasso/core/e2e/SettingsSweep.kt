@@ -23,7 +23,7 @@ object SettingsSweep {
         val registry = ModelRegistry(DirectoryModelLocator(File(args[0])), CpuSessionFactory(Runtime.getRuntime().availableProcessors()))
         val out = File(args[1]).apply { mkdirs() }
         val anonymizer = Anonymizer(PipelineFactory.build(registry), PipelineConfig(maxEscalations = 0, passThreshold = 2f))
-        val base = AnonymizeSettings(keepGenderAge = false)
+        val base = AnonymizeSettings(keepAge = false)
         val variants = linkedMapOf(
             "default" to base,
             "no-restore" to base.copy(realism = RealismSettings(restorer = RestorerKind.NONE)),

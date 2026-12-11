@@ -2,7 +2,9 @@ package com.pikasso.core.pipeline
 
 import com.pikasso.core.composite.MaskConfig
 import com.pikasso.core.restore.RestorerKind
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 
 @Serializable
 enum class IdentityMode {
@@ -37,12 +39,19 @@ data class RealismSettings(
         MaskConfig(size = (maskSize + extraGrow).coerceIn(-1f, 1f), softness = edgeSoftness)
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AnonymizeSettings(
     /** "How different", degrees 0..90: the angle between the original and new identity. */
     val difference: Float = 80f,
     val seed: Long = 1L,
-    val keepGenderAge: Boolean = true,
+    /**
+     * Keep the new face within a few years of the original's age. Gender,
+     * beard and glasses are always kept. Presets from before this setting
+     * stored it as "keepGenderAge".
+     */
+    @JsonNames("keepGenderAge")
+    val keepAge: Boolean = true,
     val identityMode: IdentityMode = IdentityMode.EACH_OWN,
     val faces: FaceSelection = FaceSelection.ALL,
     val realism: RealismSettings = RealismSettings(),

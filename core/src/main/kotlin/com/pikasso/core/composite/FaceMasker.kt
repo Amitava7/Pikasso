@@ -110,33 +110,60 @@ data class MaskConfig(
     val size: Float = 0f,
     /** 0..1: feather width of the mask edge. */
     val softness: Float = 0.5f,
-    /** Paste the new face over glasses too (the swap redraws them); false keeps the original frames. */
-    val replaceGlasses: Boolean = true,
+    /**
+     * Keep the original glasses frames over the new face. The lenses still
+     * show the new eyes; sunglasses are kept whole.
+     */
+    val keepGlassesFrames: Boolean = true,
 )
 
-/** The soft paste mask for one face, plus the skin mask colour matching uses. */
-class FaceMask(val alpha: FloatImage, val skin: FloatImage, val labels: ByteArray?)
+/**
+ * The soft paste mask for one face, plus the skin mask colour matching uses
+ * and, when the face wears glasses, the soft mask of their frames (already
+ * cut out of [alpha]).
+ */
+class FaceMask(
+    val alpha: FloatImage,
+    val skin: FloatImage,
+    val labels: ByteArray?,
+    val frames: FloatImage? = null,
+    /** The occluder's verdict, 1 where the face shows (null without an occluder). */
+    val visibility: FloatImage? = null,
+) {
+    val glasses: Boolean get() = frames != null
+}
 
 /**
  * Builds the paste mask in a face's work space from the original pixels:
- * face-part parsing keeps hair, ears, neck and (optionally) glasses original;
- * the occluder keeps hands and objects in front of the face original; then the
- * edge is grown or shrunk and feathered.
+ * face-part parsing keeps hair, ears and neck original; the occluder keeps
+ * hands and objects in front of the face original; then the edge is grown or
+ * shrunk and feathered, and the glasses frames are cut back out so the
+ * original frames stay on the new face.
  */
 class FaceMasker(private val parser: FaceParser?, private val occluder: Occluder?) {
 
-    fun build(original: FloatImage, coverage: FloatImage, config: MaskConfig, aligned: Boolean): FaceMask {
+    /**
+     * [eyes] are the two eye centres in work-space pixels (x0, y0, x1, y1);
+     * aligned work spaces default to the FFHQ template's. They keep the
+     * glasses' frames from ever reaching the eyes.
+     */
+    fun build(
+        original: FloatImage, coverage: FloatImage, config: MaskConfig, aligned: Boolean,
+        eyes: FloatArray? = null,
+        /** The parser's labels for [original] when the caller already has them. */
+        labels: ByteArray? = null,
+    ): FaceMask {
         val w = original.width
         val h = original.height
         val p = w * h
-        val labels = parser?.parse(original)
+        val labels = labels?.takeIf { it.size == p } ?: parser?.parse(original)
         val region = FloatImage(w, h, 1)
         val skin = FloatImage(w, h, 1)
         if (labels != null) {
             for (i in 0 until p) {
                 val l = labels[i].toInt()
-                val inFace = l in FACE_CLASSES || (config.replaceGlasses && l == FaceParser.GLASSES)
-                region.data[i] = if (inFace) 1f else 0f
+                // Glasses count as face: the lenses get the new eyes, the frames are put back below.
+                region.data[i] = if (l in FACE_CLASSES || l == FaceParser.GLASSES) 1f else 0f
                 skin.data[i] = if (l == FaceParser.SKIN || l == FaceParser.NOSE) 1f else 0f
             }
         } else {
@@ -146,16 +173,23 @@ class FaceMasker(private val parser: FaceParser?, private val occluder: Occluder
         }
         // FaceFusion's smoothing: blur, keep the inner half, rescale. Removes speckle.
         var mask = smooth(region, w)
-        occluder?.let { occ ->
-            val vis = smooth(occ.visibility(original), w)
-            for (i in 0 until p) mask.data[i] = minOf(mask.data[i], vis.data[i])
-        }
+        val visibility = occluder?.let { occ -> smooth(occ.visibility(original), w) }
+        visibility?.let { vis -> for (i in 0 until p) mask.data[i] = minOf(mask.data[i], vis.data[i]) }
         val grow = (config.size * w / 32f).roundToInt()
         if (grow > 0) mask = ImageOps.dilate(mask, grow) else if (grow < 0) mask = ImageOps.erode(mask, -grow)
         val sigma = (1.5f + config.softness * 10f) * w / 512f
         mask = ImageOps.gaussianBlur(mask, sigma)
         for (i in 0 until p) mask.data[i] = minOf(mask.data[i].coerceIn(0f, 1f), coverage.data[i])
-        return FaceMask(mask, skin, labels)
+        val frames = if (config.keepGlassesFrames && labels != null) {
+            GlassesFrames.mask(original, labels, eyes ?: if (aligned) templateEyes(w) else null)
+        } else null
+        if (frames != null) for (i in 0 until p) mask.data[i] *= 1f - frames.data[i]
+        return FaceMask(mask, skin, labels, frames, visibility)
+    }
+
+    private fun templateEyes(size: Int): FloatArray {
+        val t = com.pikasso.core.geometry.FaceTemplates.ffhq(size)
+        return floatArrayOf(t[0], t[1], t[2], t[3])
     }
 
     private fun smooth(m: FloatImage, size: Int): FloatImage {

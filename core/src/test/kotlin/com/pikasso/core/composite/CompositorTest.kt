@@ -117,4 +117,32 @@ class CompositorTest {
         val c = layer.rgb
         assertTrue(abs(c[0, n / 2, n / 2] - c[0, n / 2 + 1, n / 2]) < 5f)
     }
+
+    @Test
+    fun blurNeverCoversARenderedFace() {
+        val w = 200; val h = 160
+        val photo = IntArrayImage(w, h)
+        for (y in 0 until h) for (x in 0 until w) photo.pixels[y * w + x] = argb(100f, 90f, 80f)
+        val output = photo.copy()
+        // A rendered face: a flat 200 disc around photo (92, 72).
+        val near = WorkSpace(Affine.scale(2.0).after(Affine.translate(-60.0, -40.0)), 128, aligned = true)
+        val rgb = FloatImage(128, 128, 3).fill(200f)
+        val alpha = FloatImage.mask(128, 128)
+        for (y in 0 until 128) for (x in 0 until 128) {
+            val d = sqrt(((x - 64f) * (x - 64f) + (y - 64f) * (y - 64f)).toDouble()).toFloat()
+            alpha.data[y * 128 + x] = ((40f - d) / 12f).coerceIn(0f, 1f)
+        }
+        val rendered = FaceLayer(near, rgb, alpha, LayerKind.RENDERED, 1, 100f)
+        // A blurred face whose ellipse overlaps it, and which sorts later (a bigger box).
+        val behind = WorkSpace(Affine.translate(-80.0, -40.0), 96, aligned = false)
+        val blurred = Compositor.blurLayer(photo.readRegion(IntRect(80, 40, 176, 136)), behind, 2, 1000f)
+        // Order of the list must not matter.
+        Compositor.paint(photo, output, listOf(blurred, rendered), grain = 0f)
+        val out = output.readRegion(IntRect(0, 0, w, h))
+        // Inside the rendered face's core the new colour survives untouched.
+        assertEquals(200f, out[0, 92, 72], 1f)
+        assertEquals(200f, out[0, 100, 72], 1f)
+        // The blurred area outside it is a blur of what was painted, never darker than the original grey.
+        assertTrue(out[0, 150, 100] >= 99f, "blur pulled in original-only content: ${out[0, 150, 100]}")
+    }
 }

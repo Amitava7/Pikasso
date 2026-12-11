@@ -16,6 +16,7 @@ import com.pikasso.app.engine.PhotoIO
 import com.pikasso.app.graph
 import com.pikasso.core.image.OverlayImage
 import com.pikasso.core.pipeline.CancelledException
+import com.pikasso.core.pipeline.FaceOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -115,7 +116,7 @@ class AnonymizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             return item.copy(
                 status = ItemStatus.DONE, output = uri.toString(), thumb = thumb.path, error = null,
                 faces = result.faces.map { f ->
-                    FaceSummary(f.similarity, f.blurred, f.skipped, f.renderer, f.pose.yaw, f.attempts)
+                    FaceSummary(f.similarity, f.blurred, f.skipped, f.renderer, f.pose.yaw, f.attempts, kept(f))
                 },
             )
         } finally {
@@ -155,4 +156,11 @@ class AnonymizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             WorkManager.getInstance(context).cancelAllWorkByTag(batchId)
         }
     }
+}
+
+/** What a replaced face kept from the original, for the results screen. */
+internal fun kept(f: FaceOutcome): List<String> {
+    val t = f.traits ?: return emptyList()
+    if (f.blurred || f.skipped) return emptyList()
+    return listOfNotNull(if (t.male) "man" else "woman", "beard".takeIf { t.beard }, "glasses".takeIf { t.glasses })
 }

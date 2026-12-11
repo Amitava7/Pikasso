@@ -56,9 +56,13 @@ tasks.register('testSet', JavaExec) {
     dependsOn 'testClasses'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.pikasso.core.e2e.TestSetRunner'
-    maxHeapSize = '10g'
+    // Images live on the heap; the models (about 6 GB with the profile
+    // renderer's UNet) live in native memory outside it.
+    maxHeapSize = '3g'
     args = [findProperty('models') ?: 'models', findProperty('testset') ?: 'testset',
             findProperty('only') ?: '']
+    // -Pdebug prints every identity candidate the search renders.
+    if (project.hasProperty('debug')) systemProperty 'pikasso.debug', 'true'
 }
 
 // Dumps each model stage's output for a few photos, for comparison with the

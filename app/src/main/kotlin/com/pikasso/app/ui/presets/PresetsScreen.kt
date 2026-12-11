@@ -168,5 +168,5 @@ fun PresetsScreen(onEdit: (String?) -> Unit) {
 private fun summary(p: Preset): String {
     val s = p.settings
     val mode = if (s.identityMode == IdentityMode.SAME_FAKE) "same fake everywhere" else "own fake per person"
-    return "${s.difference.roundToInt()}° · seed ${s.seed} · $mode" + if (s.keepGenderAge) " · keeps gender & age" else ""
+    return "${s.difference.roundToInt()}° · seed ${s.seed} · $mode" + if (s.keepAge) " · keeps age" else ""
 }

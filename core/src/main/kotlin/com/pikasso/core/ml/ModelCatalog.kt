@@ -147,12 +147,12 @@ object ModelCatalog {
 
     private val EXPORT = ModelSource.Exported("tools/export_profile_models.py")
     private const val SD_LICENCE =
-        "CreativeML OpenRAIL-M (Stable Diffusion 1.5 inpainting); IP-Adapter-FaceID: non-commercial research only"
+        "CreativeML OpenRAIL-M (Stable Diffusion 1.5 inpainting); LCM-LoRA: OpenRAIL++; IP-Adapter-FaceID: non-commercial research only"
 
     val PROFILE_UNET = ModelSpec(
         id = "profile_unet", fileName = "profile_unet.onnx", role = ModelRole.PROFILE_RENDERER,
         source = EXPORT, sizeBytes = 0, sha256 = null, licence = SD_LICENCE,
-        origin = "SD 1.5 inpainting UNet with IP-Adapter-FaceID and its LoRA merged",
+        origin = "SD 1.5 inpainting UNet with IP-Adapter-FaceID and LCM-LoRA merged (fp16 weights, fp32 compute)",
         required = false, description = "Diffusion inpainting for profiles and steep pitch",
     )
     val PROFILE_VAE_ENCODER = ModelSpec(
