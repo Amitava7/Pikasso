@@ -251,7 +251,9 @@ class DiffusionProfileRenderer(
         // The beard is drawn anew from the prompt rather than kept: in profile it is much of what
         // shows of the face, and keeping it would leave the face recognisable.
         val masks = inpaintMasks(crop, request.strength, keypoints, keepBeard = false, outline = outlineIn(space, face))
-        val beard = traits?.beard ?: (masks.beardScore?.let { it > FacialHair.PRESENT } ?: false)
+        // The prompt draws a beard from scratch, so only an unmistakable one counts here (a chin
+        // shadow is enough for the pipeline to keep a beard, not to draw one).
+        val beard = (traits?.beardScore ?: masks.beardScore)?.let { it > FacialHair.STRONG } == true && traits?.male != false
         val (promptKey, text) = prompts.forFace(face.attributes, face.pose, beard, traits?.takeIf { it.genderCertain }?.male)
 
         // Masked image (generated area set to grey) -> latents.

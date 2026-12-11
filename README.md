@@ -288,27 +288,48 @@ photographer. The photos are not committed.
 The pass rule is the one from the brief: every detected face scores below 0.30,
 or it was blurred and flagged.
 
-Results of the last full run on a desktop CPU, default settings, seed 1,
-before the profile renderer was installed:
+Results of the last full run on a desktop CPU (4 cores), default settings,
+seed 1, with the profile renderer installed:
 
 | Category | Faces | Rendered | Blurred and flagged | Similarity of rendered faces |
 |---|---|---|---|---|
-| frontal, three-quarter, beard, looking up/down, hands, masks | 24 | 24 | 0 | 0.06–0.24 |
-| roll ±45°, 90°, 180° | 8 | 8 | 0 | 0.06–0.18 |
-| low light | 13 | 10 | 3 | 0.08–0.24 |
-| full profile | 4 | 3 | 1 | 0.15–0.30 |
-| groups and crowds | 33 | 16 | 17 | 0.08–0.29 |
-| tiny faces | 8 | 6 | 2 | 0.08–0.24 |
-| 24 MP original | 1 | 1 | 0 | 0.21 |
-| animals | 1 false detection | 1 | 0 | −0.02 |
+| frontal, three-quarter, beard, looking up/down, hands, masks | 24 | 23 | 1 | 0.00–0.27 |
+| roll ±45°, 90°, 180° | 8 | 8 | 0 | 0.13–0.25 |
+| low light | 13 | 9 | 4 | 0.01–0.24 |
+| full profile | 4 | 3 | 1 | 0.23–0.25 |
+| groups and crowds | 33 | 14 | 19 | 0.04–0.26 |
+| tiny faces | 8 | 3 | 5 | 0.18–0.29 |
+| 24 MP original | 1 | 1 | 0 | 0.19 |
+| animals | 1 false detection | 1 | 0 | 0.06 |
 
-That is 92 faces, no failures, and 23 faces blurred and flagged. Of the
-blurred faces, 15 are smaller than 150 px; most of the rest are turned away
-or out of focus, and one is the back of a head that the detector took for a
-face. Of the rendered faces with gender and age measured before and after, 66
-of 69 kept their gender and 62 of 69 their age within ±6 years. A portrait
-takes 15–50 s on 4 desktop cores, including up to 16 identity candidates; on
-the S24 Ultra the NPU and GPU backends should be much faster.
+That is 92 faces, no failures, and 30 faces blurred and flagged: 24 still
+resembled the original after every candidate, and 6 had no candidate that kept
+their gender. 20 of the blurred faces are smaller than 150 px; most of the rest
+are turned away, out of focus or covered.
+
+What the rendered faces kept:
+
+* **Gender.** No man came out as a woman, and every bearded man stayed a
+  bearded man. Three women came out male: genderage reads all three as men
+  with confidence (a black-and-white portrait, a woman with glasses looking
+  down, and a face almost hidden by an arm), so the pipeline faithfully kept
+  the wrong gender. Women it reads correctly, or reads as unsure, stayed women.
+* **Beards.** 18 rendered faces had a beard. 14 got their own beard back over
+  the new face; the 4 that went through the profile renderer had it redrawn.
+* **Glasses.** All 15 rendered faces with glasses kept their original frames.
+* **Age.** 55 of 62 within 6 years.
+
+**Same fake person.** A preset locked from the bearded man in
+`frontal_P7ASbD` was applied to the main face of ten other photos. On the
+seven men, the result's ArcFace similarity to the locked fake was 0.69–0.91 (the
+same fake person, at every angle), and 0.04–0.19 to each original. The three
+women got fakes of their own, because a male fake is never put on a woman; the
+woman genderage misreads as a man (see above) got the locked fake.
+
+A portrait takes 20–100 s on 4 desktop cores (each candidate is restored and
+measured before it is accepted), a profile through the diffusion renderer up
+to 7 minutes, and a crowd of 11 faces about 12 minutes. On the S24 Ultra the
+NPU and GPU backends should be much faster.
 
 ## Known limitations
 
@@ -328,6 +349,11 @@ the S24 Ultra the NPU and GPU backends should be much faster.
   case this app is tuned for, are read reliably.
 * **Smoke and haze** in front of a face are not treated as occlusion; the new
   face is drawn clear.
+* **Faces almost hidden** (an arm across all but one eye) can be redrawn
+  poorly, though never left recognisable.
+* **Beards in profile** are redrawn by the profile renderer, not kept, and can
+  come out a different colour from the original beard and sideburns. A faint
+  speckled fringe can show along the new profile line.
 * **Expression.** InSwapper sometimes opens a closed mouth or thins a
   moustache.
 * **Device testing.** Not yet run on a physical S24 Ultra. Every accelerated

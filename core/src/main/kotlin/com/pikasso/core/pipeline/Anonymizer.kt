@@ -127,9 +127,18 @@ data class FaceOutcome(
     val verdict get() = Verdict.of(similarity)
     val flagged get() = blurred
 
-    /** Whether the finished face reads as the original's gender (null when blurred, skipped or unknown). */
+    /**
+     * Whether the finished face reads as the original's gender (null when
+     * blurred, skipped or unknown); for an original the classifier was unsure
+     * about, whether it reads about as unsure.
+     */
     val genderKept: Boolean?
-        get() = if (blurred || skipped) null else rendered?.let { r -> traits?.let { (r.gender == Gender.MALE) == it.male } }
+        get() = if (blurred || skipped) null else rendered?.let { r ->
+            traits?.let { t ->
+                if (t.genderCertain) (r.gender == Gender.MALE) == t.male
+                else abs(r.maleProbability - t.maleProbability) <= Anonymizer.UNSURE_GENDER_DRIFT + 0.05f
+            }
+        }
 }
 
 enum class BlurReason { RESEMBLES_ORIGINAL, GENDER }
@@ -456,6 +465,10 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             }
             val b = best
             if (b != null && b.keepsTraits && b.similarity < config.passThreshold) return b.also { it.tries = tries; it.searched = round }
+            // Each round lowers the similarity a few hundredths at most: a face still far above
+            // the threshold (typically small and blurry, where ArcFace finds everyone alike) will
+            // be blurred anyway, so the remaining rounds are skipped.
+            if (b != null && b.similarity > config.passThreshold + HOPELESS_PER_ROUND * (config.maxEscalations - round)) break
         }
         return best!!.also { it.tries = tries; it.searched = config.maxEscalations }
     }
@@ -705,6 +718,9 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
 
         /** How far the new face's male probability may move from an unsure original's. */
         const val UNSURE_GENDER_DRIFT = 0.2f
+
+        /** Similarity a round of candidates can be expected to win back at most. */
+        private const val HOPELESS_PER_ROUND = 0.08f
 
         private val DEBUG = System.getProperty("pikasso.debug") != null
 

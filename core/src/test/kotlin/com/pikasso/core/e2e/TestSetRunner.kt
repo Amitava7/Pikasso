@@ -57,6 +57,10 @@ data class FaceRow(
     val ageAfter: Float?,
     /** The gender the pipeline decided the face has (and must keep). */
     val gender: String? = null,
+    val genderCertain: Boolean? = null,
+    /** The classifier's male probability before and after. */
+    val maleBefore: Float? = null,
+    val maleAfter: Float? = null,
     val genderKept: Boolean? = null,
     val beard: Boolean? = null,
     val beardScore: Float? = null,
@@ -110,7 +114,8 @@ object TestSetRunner {
                     e.file, e.category, o.index, o.box.size.toInt(), o.pose.yaw, o.pose.pitch, o.pose.roll,
                     o.renderer, o.similarity, o.verdict.label, o.redetected, o.attempts, o.blurred,
                     o.original?.gender?.name, o.original?.age, o.rendered?.gender?.name, o.rendered?.age,
-                    gender = o.traits?.let { if (it.male) "MALE" else "FEMALE" }, genderKept = o.genderKept,
+                    gender = o.traits?.let { if (it.male) "MALE" else "FEMALE" }, genderCertain = o.traits?.genderCertain,
+                    maleBefore = o.traits?.maleProbability, maleAfter = o.rendered?.maleProbability, genderKept = o.genderKept,
                     beard = o.traits?.beard, beardScore = o.traits?.beardScore, beardRestored = o.beardRestored,
                     beardChange = o.beardChange, glasses = o.traits?.glasses, blurReason = o.blurReason?.name,
                 )
