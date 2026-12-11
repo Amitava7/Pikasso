@@ -92,6 +92,9 @@ object FacialHair {
      */
     const val PRESENT = 1.0f
 
+    /** A score above this is an unmistakable beard (enough to settle an unsure gender call). */
+    const val STRONG = 2.0f
+
     /**
      * Facial hair in a face's work space. [score] compares the moustache and
      * chin with the cheeks (texture, darkness, colour unlike the skin); [mask]

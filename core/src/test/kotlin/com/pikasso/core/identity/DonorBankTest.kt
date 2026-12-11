@@ -171,7 +171,8 @@ class DonorBankTest {
 
     @Test
     fun traitsTrustAConfidentClassifierOverABeard() {
-        val beard = FacialHair.Analysis(FacialHair.PRESENT + 1f, com.pikasso.core.image.FloatImage(4, 4, 1))
+        val beard = FacialHair.Analysis(FacialHair.STRONG + 0.5f, com.pikasso.core.image.FloatImage(4, 4, 1))
+        val faint = FacialHair.Analysis((FacialHair.PRESENT + FacialHair.STRONG) / 2f, com.pikasso.core.image.FloatImage(4, 4, 1))
         val noBeard = FacialHair.Analysis(FacialHair.PRESENT - 1f, com.pikasso.core.image.FloatImage(4, 4, 1))
         assertTrue(Traits.of(0.95f, 30f, beard, false).let { it.male && it.beard })
         assertTrue(Traits.of(0.95f, 30f, noBeard, false).let { it.male && !it.beard })
@@ -179,7 +180,15 @@ class DonorBankTest {
         assertTrue(Traits.of(0.35f, 30f, beard, false).male)
         // A confident "female" is not overruled by something that looks like stubble.
         assertTrue(Traits.of(0.1f, 30f, beard, false).let { !it.male && !it.beard })
-        assertTrue(Traits.of(null, null, null, true).let { it.male && !it.beard && it.glasses })
+        assertTrue(Traits.of(null, null, null, true).let { it.male && !it.beard && it.glasses && !it.genderCertain })
+        // Unsure readings stay unsure unless a beard settles them.
+        assertTrue(Traits.of(0.95f, 30f, noBeard, false).genderCertain)
+        assertTrue(Traits.of(0.12f, 30f, noBeard, false).genderCertain)
+        assertTrue(!Traits.of(0.65f, 30f, noBeard, false).genderCertain)
+        assertTrue(Traits.of(0.35f, 30f, beard, false).let { it.male && it.genderCertain })
+        // A faint "beard" (a chin shadow) is kept as a beard but settles nothing.
+        assertTrue(Traits.of(0.65f, 30f, faint, false).let { it.male && it.beard && !it.genderCertain })
+        assertTrue(!Traits.of(0.4f, 30f, faint, false).male)
         assertNotNull(Traits.of(0.5f, null, null, false))
     }
 

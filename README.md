@@ -72,7 +72,10 @@ restored, composited and then checked, the same way the finished photo would
 be:
 
 * **gender**: genderage (averaged over twelve crops and their mirror images)
-  must read the same gender as the original, with a margin;
+  must read the same gender as the original, with a margin. When the original
+  itself reads as unsure (neither gender above 75 %, and no unmistakable
+  beard), donors of both genders are tried and the new face must read about
+  as unsure, so a misread face is not pushed into the other gender;
 * **skin tone**: before colour transfer, the new face's skin must be close to
   the original's;
 * **beard**: the moustache, chin and jaw must not gain or lose facial hair
@@ -132,9 +135,12 @@ only: Stable Diffusion 1.5 inpainting with IP-Adapter-FaceID, which takes the
 new ArcFace identity, and LCM-LoRA for a few-step schedule. Its ONNX files have
 no public download. `tools/export_profile_models.py` builds them on a computer,
 and the app loads them from a folder ("Models", then "Load from a folder").
-The prompt names the gender the pipeline decided on and the beard, and the
-glasses frames, the beard, hair and ears are left out of the inpainted area, so
-they stay original. Without these files, profiles go through InSwapper plus
+The prompt names the gender the pipeline decided on and the beard. Glasses
+frames, hair and ears are left out of the inpainted area, so they stay
+original. When face parsing misses much of a face in profile, the landmark
+outline of the face is inpainted instead. A beard is redrawn rather than kept:
+in profile it is so much of what shows that keeping it would keep the face
+recognisable. Without these files, profiles go through InSwapper plus
 verification and blur.
 
 ## Hardware selection (Galaxy S24 Ultra)
@@ -316,7 +322,7 @@ the S24 Ultra the NPU and GPU backends should be much faster.
   same complexion, but there is no ethnicity classifier: a white European face
   can be given an East Asian donor of similar skin tone.
 * **Gender misreads.** Gender comes from InsightFace genderage, averaged over
-  twelve crops. A clearly visible beard settles uncertain readings for men,
+  twelve crops. Unsure readings are handled by keeping the new face as unsure,
   but genderage still reads some women as men with confidence (black-and-white
   photos, glasses, profiles), and then the new face is male. Bearded men, the
   case this app is tuned for, are read reliably.

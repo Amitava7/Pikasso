@@ -461,8 +461,11 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
     }
 
     private fun candidatePlan(face: FaceAnalysis, traits: Traits, seed: Long, k: Int, theta: Float, used: Set<Int>, round: Int): FacePlan {
+        // An unsure gender call tries donors of both genders in turn; the gender check then keeps
+        // only new faces that read as unsure as the original did.
+        val male = if (traits.genderCertain || k % 2 == 0) traits.male else !traits.male
         val dir = donorDirections?.direction(
-            face.embedding, traits.male, traits.beard && config.beardedDonors, seed, k, used, traits.skin, traits.age,
+            face.embedding, male, traits.beard && config.beardedDonors && male == traits.male, seed, k, used, traits.skin, traits.age,
         )
         return if (dir != null) {
             FacePlan(face, IdentityMixer.rotateAway(face.embedding, dir.vector, theta), k, theta, seed = seed, round = round, donors = dir.donorIds)
@@ -564,16 +567,22 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         )
     }
 
-    /** The finished face must read as the original's gender, by a margin no larger than the original's own. */
+    /**
+     * The finished face must read as the original's gender, by a margin no
+     * larger than the original's own; for an unsure original, about as unsure.
+     */
     private fun genderOk(got: Attributes?, traits: Traits): Boolean {
         got ?: return true
+        if (!traits.genderCertain) return abs(got.maleProbability - traits.maleProbability) <= UNSURE_GENDER_DRIFT
         val margin = min(config.genderMargin, (abs(traits.maleProbability - 0.5f) - 0.05f).coerceAtLeast(0f))
         return if (traits.male) got.maleProbability >= 0.5f + margin else got.maleProbability <= 0.5f - margin
     }
 
-    private fun clearlyWrongGender(got: Attributes, traits: Traits): Boolean =
-        if (traits.male) got.maleProbability < 0.25f && traits.maleProbability > 0.6f
-        else got.maleProbability > 0.75f && traits.maleProbability < 0.4f
+    private fun clearlyWrongGender(got: Attributes, traits: Traits): Boolean = when {
+        !traits.genderCertain -> abs(got.maleProbability - traits.maleProbability) > 0.45f
+        traits.male -> got.maleProbability < 0.25f && traits.maleProbability > 0.6f
+        else -> got.maleProbability > 0.75f && traits.maleProbability < 0.4f
+    }
 
     private fun render(photo: PreparedPhoto, plan: FacePlan, level: Int, traits: Traits?): RenderedFace {
         val renderer = models.renderers.choose(plan.face)
@@ -693,6 +702,9 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
     companion object {
         /** The locked fake may resemble the face it was made from at most this much. */
         const val BOOTSTRAP_MAX_COS = 0.10f
+
+        /** How far the new face's male probability may move from an unsure original's. */
+        const val UNSURE_GENDER_DRIFT = 0.2f
 
         private val DEBUG = System.getProperty("pikasso.debug") != null
 

@@ -252,7 +252,7 @@ class DiffusionProfileRenderer(
         // shows of the face, and keeping it would leave the face recognisable.
         val masks = inpaintMasks(crop, request.strength, keypoints, keepBeard = false, outline = outlineIn(space, face))
         val beard = traits?.beard ?: (masks.beardScore?.let { it > FacialHair.PRESENT } ?: false)
-        val (promptKey, text) = prompts.forFace(face.attributes, face.pose, beard, traits?.male)
+        val (promptKey, text) = prompts.forFace(face.attributes, face.pose, beard, traits?.takeIf { it.genderCertain }?.male)
 
         // Masked image (generated area set to grey) -> latents.
         val image = FloatArray(3 * PLANE)
@@ -316,7 +316,13 @@ class DiffusionProfileRenderer(
         return FloatArray(LATENT) { i -> eps[i] + g * (eps[LATENT + i] - eps[i]) }
     }
 
-    internal class Masks(val pixel: FloatImage, val latent: FloatArray, val coverage: FloatImage, val labels: ByteArray?, val beardScore: Float?)
+    internal class Masks(
+        val pixel: FloatImage,
+        val latent: FloatArray,
+        val coverage: FloatImage,
+        val labels: ByteArray?,
+        val beardScore: Float?,
+    )
 
     /**
      * The area to regenerate: the face itself from parsing (skin, brows,
@@ -333,10 +339,13 @@ class DiffusionProfileRenderer(
     ): Masks {
         val eyes = keypoints?.let { floatArrayOf(it[0], it[1], it[2], it[3]) }
         val fm = masker.build(crop, FloatImage.mask(SIZE, SIZE, 1f), MaskConfig(size = 0f, softness = 0f), aligned = false, eyes = eyes)
-        // Parsing is weakest on profiles (cheeks in shadow come back as hair or background), so
-        // the landmark outline, where nothing covers it, is always regenerated too.
-        val hull = outline?.let { polygonMask(convexHull(it), SIZE) }
-        fm.visibility?.let { vis -> hull?.let { h -> for (i in 0 until PLANE) if (vis.data[i] < 0.5f) h.data[i] = 0f } }
+        // Parsing is weakest on profiles (cheeks in shadow come back as hair or background). When
+        // it finds much less face than the landmark outline holds, the outline, where nothing
+        // covers it, is regenerated too. Otherwise the parse wins: the outline would also take
+        // in a beard parsed as hair and light falling across the cheek, which look patched.
+        val outlineMask = outline?.let { polygonMask(convexHull(it), SIZE) }
+        fm.visibility?.let { vis -> outlineMask?.let { h -> for (i in 0 until PLANE) if (vis.data[i] < 0.5f) h.data[i] = 0f } }
+        val hull = outlineMask?.takeIf { FaceMasker.count(fm.alpha) < OUTLINE_FALLBACK * FaceMasker.count(it) }
         val hair = if (fm.labels != null && keypoints != null) FacialHair.analyse(crop, fm.labels, keypoints) else null
         // What must stay original even where the grown mask reaches: frames, and the beard when kept.
         val keep = FloatImage(SIZE, SIZE, 1)
@@ -448,6 +457,9 @@ class DiffusionProfileRenderer(
             }
             return m
         }
+
+        /** Parsing must find at least this share of the landmark outline as face, or the outline is used. */
+        const val OUTLINE_FALLBACK = 0.5f
 
         /** Parsed classes the inpainting never touches, even where the grown mask reaches (glasses frames are kept separately). */
         val KEEP = setOf(FaceParser.HAIR, FaceParser.HAT, FaceParser.L_EAR, FaceParser.R_EAR, FaceParser.EARRING)
