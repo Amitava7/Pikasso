@@ -10,8 +10,17 @@ PKG=com.pikasso.app
 SHOTS=shots
 mkdir -p "$SHOTS"
 
-adb install -r "$APK"
 adb wait-for-device
+# The CI emulator reports "booted" long before its launcher settles, and the
+# launcher then shows "isn't responding" over whatever is on screen. Wait for a
+# full boot, give it time, and hide system error dialogs (an app crash is still
+# caught from logcat below).
+adb shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
+adb shell settings put global hide_error_dialogs 1 || true
+adb shell input keyevent KEYCODE_WAKEUP || true
+adb shell input keyevent KEYCODE_HOME || true
+sleep 30
+adb install -r "$APK"
 sleep 3
 
 shot() { adb exec-out screencap -p > "$SHOTS/$1.png"; }
