@@ -21,7 +21,28 @@ ui() {
     adb shell cat /sdcard/ui.xml 2>/dev/null || true
 }
 
+# The CI emulator's own launcher sometimes shows "isn't responding" over the
+# app while it is still booting. Tap "Wait" on such a dialog and bring the app back.
+dismiss_anr() {
+    ui > /tmp/pikasso-ui.xml || true
+    grep -qF "isn't responding" /tmp/pikasso-ui.xml || return 0
+    local b
+    b=$(tr '<' '\n' < /tmp/pikasso-ui.xml | grep 'text="Wait"' | grep -o 'bounds="[^"]*"' | grep -o '[0-9]\+' | tr '\n' ' ' || true)
+    set -- $b
+    if [ $# -eq 4 ]; then adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); else adb shell input keyevent KEYCODE_BACK; fi
+    sleep 3
+    adb shell am start -n "$PKG/.MainActivity" >/dev/null
+    sleep 5
+}
+
 expect() {
+    local tries=0
+    while [ $tries -lt 4 ]; do
+        ui > /tmp/pikasso-ui.xml || true
+        grep -qF "$1" /tmp/pikasso-ui.xml && return 0
+        dismiss_anr
+        tries=$((tries + 1))
+    done
     if ! ui > /tmp/pikasso-ui.xml || ! grep -qF "$1" /tmp/pikasso-ui.xml; then
         echo "::error::expected to see \"$1\""
         shot "missing-text"
