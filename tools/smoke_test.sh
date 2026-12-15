@@ -22,7 +22,7 @@ ui() {
 }
 
 expect() {
-    if ! ui | grep -qF "$1"; then
+    if ! ui > /tmp/pikasso-ui.xml || ! grep -qF "$1" /tmp/pikasso-ui.xml; then
         echo "::error::expected to see \"$1\""
         shot "missing-text"
         ui | tr '<' '\n' | grep -o 'text="[^"]*"' | grep -v 'text=""' || true
@@ -31,9 +31,9 @@ expect() {
 }
 
 crashed() {
-    if adb logcat -d | grep -q "FATAL EXCEPTION"; then
+    if adb logcat -d > /tmp/pikasso-logcat.txt && grep -q "FATAL EXCEPTION" /tmp/pikasso-logcat.txt; then
         echo "::error::$1 crashed"
-        adb logcat -d | grep -A 40 "FATAL EXCEPTION"
+        grep -A 40 "FATAL EXCEPTION" /tmp/pikasso-logcat.txt
         shot "$1-crash"
         exit 1
     fi
@@ -57,7 +57,8 @@ adb shell settings put system user_rotation 0
 sleep 2
 
 # No sockets for the app's uid: nothing phones home at launch.
-APP_UID=$(adb shell dumpsys package "$PKG" | grep -o 'userId=[0-9]*' | head -1 | cut -d= -f2)
+# awk, not grep | head: head closing the pipe early fails the pipeline under pipefail.
+APP_UID=$(adb shell dumpsys package "$PKG" | awk -F'userId=' 'NF > 1 { split($2, a, /[^0-9]/); print a[1]; exit }' || true)
 if [ -n "$APP_UID" ]; then
     CONNS=$(adb shell cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null \
         | awk -v uid="$APP_UID" 'NR > 1 && $8 == uid' | wc -l)

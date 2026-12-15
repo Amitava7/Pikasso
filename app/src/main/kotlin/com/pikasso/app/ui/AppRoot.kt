@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -101,7 +102,9 @@ fun AppRoot(shared: MutableStateFlow<List<Uri>>, destination: MutableStateFlow<S
             }
         },
     ) { pad ->
-        NavHost(nav, start, Modifier.padding(bottom = pad.calculateBottomPadding()).consumeWindowInsets(pad)) {
+        // Only the navigation bar's inset is used here; each screen's own top bar still needs the status bar's.
+        val bottom = PaddingValues(bottom = pad.calculateBottomPadding())
+        NavHost(nav, start, Modifier.padding(bottom).consumeWindowInsets(bottom)) {
             composable("welcome") {
                 ModelsScreen(firstRun = true, onBack = null, onReady = {
                     nav.navigate(if (g.presets.presets.value.isEmpty()) EDITOR else "anonymize") {

@@ -70,7 +70,7 @@ object ModelCatalog {
         source = ModelSource.ZipEntry(BUFFALO_L, "genderage.onnx"),
         sizeBytes = 1_322_532L, sha256 = "4fde69b1c810857b88c64a335084f1c3fe8f01246c9a191b48c7bb756d6652fb",
         licence = INSIGHTFACE_LICENCE, origin = "InsightFace buffalo_l",
-        required = true, description = "Gender and age, for 'Keep gender & age'",
+        required = true, description = "Gender and age, so new faces keep them",
     )
 
     val LANDMARK_3D = ModelSpec(
