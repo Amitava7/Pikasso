@@ -34,6 +34,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import com.pikasso.app.ui.components.LogPanel
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -78,7 +82,12 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(vm::pickPhoto) }
     fun pick() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     var askName by remember { mutableStateOf(false) }
-    LaunchedEffect(s.saved) { if (s.saved) onSaved() }
+    LaunchedEffect(s.saved) {
+        if (s.saved) {
+            vm.consumeSaved()
+            onSaved()
+        }
+    }
     val models = context.graph.models
     val realism = s.settings.realism
 
@@ -117,19 +126,8 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
             } else {
                 Box(Modifier.fillMaxWidth().height(440.dp).padding(vertical = 8.dp)) {
                     CompareImage(before, s.after ?: before, Modifier.fillMaxSize())
-                    if (s.busy) {
-                        Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                            LinearProgressIndicator(progress = { s.progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                            Text(s.stage, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(4.dp))
-                        }
-                    }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = ::pick) { Text("Change photo") }
-                    if (s.renderMs > 0 && !s.busy) {
-                        Text("%.1f s".format(s.renderMs / 1000f), style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+                RunControls(s, onStart = vm::start, onStop = vm::stop, onPick = ::pick)
             }
             s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 4.dp)) }
 
@@ -161,6 +159,8 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
                     )
                 }
             }
+
+            LogPanel(Modifier.padding(vertical = 4.dp), initiallyOpen = s.busy)
 
             // ---- identity ----
             Section("New identity") {
@@ -260,3 +260,44 @@ private fun pct(v: Float) = "${(v * 100).roundToInt()}%"
 
 /** What a replaced face kept from the original: gender, beard, glasses. */
 private fun keptLabel(f: FaceOutcome): String = kept(f).takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = " · ") ?: ""
+
+/**
+ * Start and stop, a progress bar with the current step, and a running clock,
+ * so it is always plain whether the preview is working or done.
+ */
+@Composable
+private fun RunControls(s: EditorState, onStart: () -> Unit, onStop: () -> Unit, onPick: () -> Unit) {
+    var now by remember { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(s.busy) {
+        while (s.busy) {
+            now = android.os.SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (s.busy) {
+                OutlinedButton(onClick = onStop) { Icon(Icons.Filled.Stop, null); Text("  Stop") }
+            } else {
+                Button(onClick = onStart) {
+                    Icon(Icons.Filled.PlayArrow, null)
+                    Text(if (s.after == null) "  Start" else "  Run again")
+                }
+            }
+            TextButton(onClick = onPick, enabled = !s.busy) { Text("Change photo") }
+            if (s.renderMs > 0 && !s.busy) Text("took %.1f s".format(s.renderMs / 1000f), style = MaterialTheme.typography.labelMedium)
+        }
+        if (s.busy) {
+            val secs = ((now - s.startedAt).coerceAtLeast(0) / 1000).toInt()
+            LinearProgressIndicator(progress = { s.progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+            Text(
+                "%d%%  ·  %d:%02d  ·  %s".format((s.progress * 100).toInt(), secs / 60, secs % 60, s.stage),
+                style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(vertical = 4.dp),
+            )
+        } else if (s.stale) {
+            Text("Settings changed: press Run again to see them.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+        } else if (s.after == null && s.error == null) {
+            Text("Press Start to replace the faces in this photo.", style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}

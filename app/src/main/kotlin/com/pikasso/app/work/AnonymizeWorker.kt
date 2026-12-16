@@ -40,6 +40,7 @@ class AnonymizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val prefs = g.settings.current
         val total = batch.items.size
         setForeground(info(batch.done, total, "Loading models"))
+        g.log.write("batch $id: starting, $total photo(s), preset settings ${preset.settings}")
 
         for (item in batch.items) {
             if (isStopped) break
@@ -48,16 +49,20 @@ class AnonymizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val index = (g.batches.get(id)?.done ?: 0) + 1
             setForeground(info(index - 1, total, "Photo $index of $total"))
             val t0 = SystemClock.elapsedRealtime()
+            g.log.write("batch: photo $index of $total; ${g.log.memory()}")
             try {
                 val updated = withContext(Dispatchers.Default) {
                     process(item, preset, prefs.maxMegapixels.toLong() * 1_000_000L, index, total)
                 }
                 g.batches.updateItem(id, item.n) { updated.copy(millis = SystemClock.elapsedRealtime() - t0) }
+                g.log.write("batch: photo $index done in ${SystemClock.elapsedRealtime() - t0} ms")
             } catch (e: CancelledException) {
+                g.log.write("batch: stopped at photo $index")
                 g.batches.updateItem(id, item.n) { it.copy(status = ItemStatus.PENDING) }
                 break
             } catch (e: Throwable) {
                 Log.e(TAG, "photo ${item.n} failed", e)
+                g.log.write("batch: photo $index FAILED: ${e.stackTraceToString().take(4000)}")
                 g.batches.updateItem(id, item.n) { it.copy(status = ItemStatus.FAILED, error = e.message ?: e.javaClass.simpleName) }
             }
         }
@@ -91,8 +96,11 @@ class AnonymizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val original = BitmapImage(bitmap)
             val output = OverlayImage(original)
             var lastNote = 0L
+            var lastStage = ""
+            g.log.write("batch: photo ${bitmap.width}x${bitmap.height} decoded")
             val result = g.engine.use { anonymizer ->
                 val progress = com.pikasso.core.pipeline.ProgressListener { stage, f ->
+                    if (stage != lastStage) { lastStage = stage; g.log.write("progress %3.0f%% %s".format(f * 100, stage)) }
                     setProgressAsync(workDataOf(KEY_INDEX to index, KEY_TOTAL to total, KEY_STAGE to stage, KEY_FRACTION to f))
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastNote > 1000) {

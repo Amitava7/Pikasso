@@ -36,6 +36,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import com.pikasso.app.ui.components.LogPanel
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -142,6 +143,7 @@ fun AnonymizeScreen(vm: AnonymizeViewModel, onOpen: (batchId: String, n: Int) ->
                 }
             }
             items(history, key = { it.id }) { b -> BatchCard(b, progress.takeIf { b.state == BatchState.RUNNING }, vm, onOpen) }
+            item { LogPanel(Modifier.padding(vertical = 8.dp), initiallyOpen = history.any { it.state == BatchState.RUNNING }) }
         }
     }
 }

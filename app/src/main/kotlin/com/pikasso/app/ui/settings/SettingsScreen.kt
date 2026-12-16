@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import com.pikasso.app.ui.components.LogPanel
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -155,6 +156,15 @@ fun SettingsScreen(onModels: () -> Unit) {
                 }) { Text("Delete finished jobs now") }
             }
 
+            Section("Diagnostics") {
+                Text(
+                    "A log of what the app does: each step, each candidate face with its timings, every model load and " +
+                        "hardware test, memory and errors. No photos or faces are in it. Save or share it when something goes wrong.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                LogPanel(initiallyOpen = false, height = 360)
+                TextButton(onClick = { g.log.clear() }) { Text("Clear log") }
+            }
             Section("About") {
                 Text("Pikasso ${BuildConfig.VERSION_NAME} (${BuildConfig.BACKEND_FLAVOR} build)", style = MaterialTheme.typography.bodyMedium)
                 Text(

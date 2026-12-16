@@ -66,6 +66,33 @@ class FolderImporter(private val context: Context, private val store: ModelStore
         return Report(imported, failed)
     }
 
+    /**
+     * Copies every installed model into a folder the user picks (on the
+     * phone's shared storage or an SD card), so that after the app is
+     * uninstalled and installed again "Load from a folder" restores them
+     * without downloading. Files already there with the same size are skipped.
+     */
+    fun exportTo(tree: Uri, onStep: (String) -> Unit = {}): Report {
+        val root = DocumentFile.fromTreeUri(context, tree) ?: return Report(emptyList(), listOf("Folder not writable"))
+        val existing = root.listFiles().associateBy { it.name }
+        val done = ArrayList<String>()
+        val failed = ArrayList<String>()
+        for (spec in ModelCatalog.ALL.filter { store.isInstalled(it) }) {
+            val src = store.file(spec)
+            val there = existing[spec.fileName]
+            if (there != null && there.length() == src.length()) { done += spec.fileName; continue }
+            onStep("Copying ${spec.fileName} (${src.length() / 1_000_000} MB)")
+            runCatching {
+                there?.delete()
+                val doc = root.createFile("application/octet-stream", spec.fileName) ?: throw IOException("cannot create ${spec.fileName}")
+                context.contentResolver.openOutputStream(doc.uri, "w")!!.use { o -> src.inputStream().use { i -> i.copyTo(o, 1 shl 20) } }
+                // Some providers append an extension; the importer matches exact names.
+                if (doc.name != spec.fileName) doc.renameTo(spec.fileName)
+            }.onSuccess { done += spec.fileName }.onFailure { failed += "${spec.fileName} (${it.message})" }
+        }
+        return Report(done, failed)
+    }
+
     /** Installs one model from a single picked file. */
     fun install(spec: ModelSpec, uri: Uri) {
         val part = File(store.dir, spec.fileName + ".part")

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,6 +82,22 @@ fun ModelsScreen(firstRun: Boolean, onBack: (() -> Unit)?, onReady: () -> Unit) 
             importing = null
             g.engine.invalidate()
             Toast.makeText(context, report.summary, Toast.LENGTH_LONG).show()
+        }
+    }
+    val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            importing = "Backing up models"
+            g.log.write("models: backing up to a folder")
+            val report = withContext(Dispatchers.IO) { FolderImporter(context, store).exportTo(uri) { step -> importing = step } }
+            importing = null
+            g.log.write("models: backup ${report.imported.size} file(s), problems ${report.failed}")
+            Toast.makeText(
+                context,
+                if (report.failed.isEmpty()) "Models backed up (${report.imported.size} files). After reinstalling, use Load from a folder."
+                else "Backup problems: ${report.failed.joinToString()}",
+                Toast.LENGTH_LONG,
+            ).show()
         }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -158,6 +175,17 @@ fun ModelsScreen(firstRun: Boolean, onBack: (() -> Unit)?, onReady: () -> Unit) 
                     OutlinedButton(onClick = { folderPicker.launch(null) }, enabled = importing == null && !running, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Filled.FolderOpen, null)
                         Text("  Load from a folder")
+                    }
+                    if (missing.isEmpty()) {
+                        OutlinedButton(onClick = { backupPicker.launch(null) }, enabled = importing == null && !running, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Filled.Save, null)
+                            Text("  Back up models to a folder")
+                        }
+                        Text(
+                            "Models live inside the app and are removed if you uninstall it. Keep a copy in a folder " +
+                                "(for example Download/Pikasso models) and restore it with Load from a folder, no download needed.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                     importing?.let {
                         LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))

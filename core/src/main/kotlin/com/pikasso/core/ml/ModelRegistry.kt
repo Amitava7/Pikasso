@@ -72,7 +72,11 @@ class ModelRegistry(
 
     @Synchronized
     fun session(spec: ModelSpec): OrtSession =
-        sessions.getOrPut(spec.id) { factory.create(env, spec, file(spec)) }
+        sessions.getOrPut(spec.id) {
+            val f = file(spec)
+            com.pikasso.core.Diagnostics.log { "loading model ${spec.id} (${f.length() / 1_000_000} MB)" }
+            com.pikasso.core.Diagnostics.timed("loaded model ${spec.id}") { factory.create(env, spec, f) }
+        }
 
     @Synchronized
     fun release(spec: ModelSpec) {

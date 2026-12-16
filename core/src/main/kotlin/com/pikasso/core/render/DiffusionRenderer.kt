@@ -275,7 +275,9 @@ class DiffusionProfileRenderer(
         }
         debug { "diffusion face ${face.index}: prompt $promptKey, strength $strength, mask ${FaceMasker.count(masks.pixel)} px" }
         for ((i, t) in ts.withIndex()) {
+            val tStep = System.nanoTime()
             val eps = predict(latents, masks.latent, masked, t, text, tokens)
+            debug { "  diffusion step ${i + 1}/${ts.size}: ${(System.nanoTime() - tStep) / 1_000_000} ms" }
             val prev = if (i + 1 < ts.size) ts[i + 1] else -1
             val noise = if (prev >= 0) FloatArray(LATENT) { rng.nextGaussian().toFloat() } else null
             latents = LcmScheduler.step(latents, eps, t, prev, noise)
@@ -419,9 +421,7 @@ class DiffusionProfileRenderer(
         }
     }
 
-    private fun debug(message: () -> String) {
-        if (System.getProperty("pikasso.debug") != null) println(message())
-    }
+    private fun debug(message: () -> String) = com.pikasso.core.Diagnostics.log(message)
 
     companion object {
         /** Convex hull (monotone chain) of x, y pairs, counter-clockwise, as x, y pairs. */

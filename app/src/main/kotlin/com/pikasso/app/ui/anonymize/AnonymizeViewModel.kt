@@ -74,6 +74,7 @@ class AnonymizeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             g.batches.update(draft.id) { it.copy(items = it.items + added) }
+            g.log.write("batch: added ${added.size} of ${uris.size} photo(s)" + if (autoStart) " (shared to the app)" else "")
             _copying.value = false
             val default = g.settings.current.defaultPresetId?.takeIf { g.presets.get(it) != null }
             if (autoStart && default != null && g.settings.current.autoProcessShared) {
@@ -94,6 +95,7 @@ class AnonymizeViewModel(app: Application) : AndroidViewModel(app) {
         val preset = g.presets.get(_selectedPreset.value) ?: return
         if (draft.items.isEmpty()) return
         g.batches.update(draft.id) { it.copy(state = BatchState.QUEUED, presetJson = PresetCodec.encode(preset), presetName = preset.name) }
+        g.log.write("batch: queued ${draft.items.size} photo(s)")
         AnonymizeWorker.start(getApplication(), draft.id)
     }
 

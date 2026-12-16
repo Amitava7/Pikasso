@@ -84,34 +84,63 @@ class AndroidSessionFactory(
             BackendMode.CPU -> listOf(Backend.CPU)
             BackendMode.AUTO -> available(env) + Backend.CPU
         }
+        log("${spec.id}: backends to consider ${candidates.joinToString { it.label }}")
         var reference: Reference? = null
         for (backend in candidates) {
             if (backend == Backend.CPU) break
             val key = key(spec, file, backend)
             val known = decisions[key]
-            if (known != null && !known.ok) continue
+            if (known != null && !known.ok) {
+                log("${spec.id}: skipping ${backend.label} (${known.error ?: "not faster than CPU"})")
+                continue
+            }
             if (known == null && reference == null) {
                 // Measured (and its session closed) before the candidate opens, so a
                 // large model such as the 3.4 GB diffusion UNet is never loaded twice.
                 // A model that cannot be checked is not trusted on any accelerator.
-                reference = runCatching { Reference.measure(env, spec, file, openCpu(env, file)) }.getOrNull() ?: break
+                val t0 = System.nanoTime()
+                reference = runCatching { Reference.measure(env, spec, file, openCpu(env, file)) }
+                    .onFailure { log("${spec.id}: CPU reference failed: $it") }.getOrNull() ?: break
+                log("${spec.id}: CPU reference ${"%.0f".format(reference.ms)} ms per run (measured in ${ms(t0)} ms)")
             }
+            // Written before trying: if the app is killed or hangs while this backend
+            // compiles or runs, it stays marked and is skipped from then on.
+            if (known == null) remember(key, BackendDecision(backend.name, false, error = "did not finish testing (crash or hang)"))
+            log("${spec.id}: trying ${backend.label}" + if (known != null) " (chosen before)" else "")
+            val t1 = System.nanoTime()
             val session = runCatching { open(env, file, backend) }.getOrElse { e ->
+                log("${spec.id}: ${backend.label} failed to open after ${ms(t1)} ms: ${e.message?.take(200)}")
                 remember(key, BackendDecision(backend.name, false, error = e.message?.take(200)))
                 null
             } ?: continue
+            log("${spec.id}: ${backend.label} opened in ${ms(t1)} ms")
             if (known != null) return session.also { chose(spec, backend) }
             val ref = reference!!
+            val t2 = System.nanoTime()
             val verdict = runCatching { ref.compare(env, session) }.getOrElse { e ->
                 BackendDecision(backend.name, false, error = e.message?.take(200))
             }
             remember(key, verdict.copy(backend = backend.name))
-            Log.i(TAG, "${spec.id} on ${backend.label}: $verdict (cpu ${"%.1f".format(ref.ms)} ms)")
+            log(
+                "${spec.id}: ${backend.label} tested in ${ms(t2)} ms: ok=${verdict.ok} ${"%.0f".format(verdict.ms)} ms per run " +
+                    "(CPU ${"%.0f".format(ref.ms)}), cosine ${"%.4f".format(verdict.cosine)}${verdict.error?.let { ", $it" } ?: ""}",
+            )
             if (verdict.ok && verdict.ms < ref.ms * 0.9) return session.also { chose(spec, backend) }
             if (verdict.ok) remember(key, verdict.copy(backend = backend.name, ok = false, error = "slower than CPU"))
             session.close()
         }
-        return openCpu(env, file).also { chose(spec, Backend.CPU) }
+        val t3 = System.nanoTime()
+        return openCpu(env, file).also {
+            chose(spec, Backend.CPU)
+            log("${spec.id}: using CPU (opened in ${ms(t3)} ms)")
+        }
+    }
+
+    private fun ms(since: Long) = (System.nanoTime() - since) / 1_000_000
+
+    private fun log(message: String) {
+        Log.i(TAG, message)
+        com.pikasso.core.Diagnostics.log { message }
     }
 
     /** Forgets every decision; models are re-checked the next time they load. */

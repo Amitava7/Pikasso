@@ -237,6 +237,11 @@ included.
    shows its similarity score and what it kept (gender, beard, glasses). "Save preset" stores the settings, the locked
    identity and a thumbnail. Presets can be renamed, deleted, exported and
    imported as JSON.
+   Nothing runs until you press **Start**: the progress bar shows the
+   current step (for each face, which candidate and whether it is drawing,
+   restoring or checking) with a running clock, and **Stop** cancels. Settings
+   changes mark the preview out of date until you press **Run again**. The
+   preview keeps running through rotation and other configuration changes.
 3. **Anonymise.** Choose a preset and pick up to 100 photos, or share photos
    to Pikasso from any app. The batch runs as a foreground job with a progress
    notification. Results show in a grid with a score per face. Flagged faces
@@ -245,6 +250,31 @@ included.
 4. **Settings.** Model manager, backend choice, output format (JPEG, PNG or
    WebP) and quality, an optional size cap, and the default preset that
    photos shared to the app use automatically.
+
+## Diagnostics
+
+The setup screen, the Anonymise screen and Settings show a live log: every
+model load and hardware test with its timing, the faces found and what each
+must keep, every candidate face with its similarity, checks and timings,
+memory, and any error or crash. It holds no photos, faces or identities. Use
+**Save log**, **Share** or **Copy** to send it when something goes wrong. It
+is kept in the app's storage (up to 4 MB) and survives crashes.
+
+A hardware backend is recorded as "did not finish" before it is tested, so one
+that crashes or hangs while compiling a model is skipped from then on.
+Settings > Processing hardware can force CPU only.
+
+## Keeping models across installs
+
+Models live in the app's private storage: installing a new build *over* the
+old one keeps them, uninstalling removes them. CI signs with the keystore in
+the repository secrets `KEYSTORE_BASE64`, `KEY_ALIAS`, `KEY_PASSWORD` and
+`STORE_PASSWORD`; without them every build gets a throwaway key, Android
+refuses to update one build with another, and each new build must be
+installed after uninstalling the old one. With the secrets set, builds update
+in place. **Back up models to a folder** (Models screen) copies them to shared
+storage, and **Load from a folder** restores them after a reinstall without a
+download.
 
 ## Tests
 

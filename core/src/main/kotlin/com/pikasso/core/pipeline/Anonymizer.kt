@@ -1,5 +1,6 @@
 package com.pikasso.core.pipeline
 
+import com.pikasso.core.Diagnostics
 import com.pikasso.core.composite.Compositor
 import com.pikasso.core.composite.FaceLayer
 import com.pikasso.core.composite.FaceMask
@@ -216,7 +217,9 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
 
     fun prepare(image: PixelImage, progress: ProgressListener? = null, cancel: () -> Boolean = { false }): PreparedPhoto {
         progress?.onProgress("Finding faces", 0.02f)
-        val detections = models.detector.detect(image, config.detect)
+        Diagnostics.log { "photo ${image.width}x${image.height}: finding faces" }
+        val detections = Diagnostics.timed("face detection") { models.detector.detect(image, config.detect) }
+        Diagnostics.log { "found ${detections.size} face(s)" + detections.joinToString("") { "\n  ${it.source} box ${it.box} score %.2f".format(it.score) } }
         val faces = ArrayList<FaceAnalysis>()
         for ((i, d) in detections.withIndex()) {
             if (cancel()) throw CancelledException()
@@ -228,6 +231,9 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             val embedding = models.embedder.embed(image, d.keypoints)
             val attrs = models.attributes?.estimate(image, d.box, poseResult.pose.roll)
             faces += FaceAnalysis(i, d, poseResult.pose, poseResult.landmarks68, embedding, attrs)
+            Diagnostics.log {
+                "face $i: ${poseResult.pose}, " + (attrs?.let { "male %.2f, age %.0f".format(it.maleProbability, it.age) } ?: "no gender/age model")
+            }
         }
         return PreparedPhoto(image, faces)
     }
@@ -248,6 +254,11 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         }
         val skin = mask.labels?.let { SkinTone.measure(crop, it, kps, notSkin) }
         val traits = Traits.of(maleProbability, face.attributes?.age, beard, mask.glasses, skin)
+        Diagnostics.log {
+            "face ${face.index} keeps: ${if (traits.male) "man" else "woman"}${if (traits.genderCertain) "" else " (unsure)"}, " +
+                "beard ${traits.beard} (score ${beard?.score?.let { "%.2f".format(it) } ?: "-"}), glasses ${traits.glasses}, " +
+                "skin ${skin?.joinToString("/") { "%.0f".format(it) } ?: "-"}, renderer ${models.renderers.choose(face).id}"
+        }
         val aligned = if (space.aligned) aligned128(photo.image, face) else null
         FaceInfo(traits, space, mask.labels, kps, notSkin, beard?.takeIf { traits.beard }, aligned)
     }
@@ -290,7 +301,9 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
 
         for ((n, face) in selected.withIndex()) {
             if (cancel()) throw CancelledException()
-            progress?.onProgress("Replacing face ${n + 1} of ${selected.size}", 0.15f + 0.6f * n / total)
+            reporter = Reporter(progress, "Face ${n + 1} of ${selected.size}", 0.15f + 0.6f * n / total, 0.15f + 0.6f * (n + 1) / total)
+            reporter?.step("reading the face", 0f)
+            Diagnostics.log { "face ${face.index}: replacing (${n + 1} of ${selected.size})" }
             val t0 = System.nanoTime()
             val fixed = lockedTarget
             val ev = if (settings.identityMode == IdentityMode.SAME_FAKE && fixed != null) {
@@ -302,7 +315,12 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             chosen[face.index] = ev
             ev.layer?.let { layers[face.index] = it }
             timings["face${face.index}"] = (System.nanoTime() - t0) / 1_000_000
+            Diagnostics.log {
+                "face ${face.index}: chose candidate ${ev.plan.candidate} after ${ev.tries} tries in ${timings["face${face.index}"]} ms " +
+                    "(similarity %.3f, keeps traits ${ev.keepsTraits})".format(ev.similarity)
+            }
         }
+        reporter = null
 
         // Paint, verify, search further where the finished photo disagrees with the preview.
         progress?.onProgress("Checking", 0.8f)
@@ -313,8 +331,10 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             var ev = chosen.getValue(face.index)
             var check = models.verifier.verify(output, face)
             var attempts = ev.tries
+            Diagnostics.log { "face ${face.index}: verified similarity %.3f, found again ${check.redetected}".format(check.similarity) }
             while (ev.layer != null && check.similarity >= config.targetSimilarity && ev.searched < config.maxEscalations) {
                 progress?.onProgress("Face ${face.index + 1} still resembles the original, changing it more", 0.85f)
+                reporter = Reporter(progress, "Face ${face.index + 1}, changing it more", 0.82f, 0.9f)
                 ev = choosePlan(photo, face, settings, cancel, used, fromRound = ev.searched + 1)
                 attempts += ev.tries
                 used += ev.plan.donors
@@ -323,6 +343,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
                 repaint(photo.image, output, layers.values, settings, painted)
                 check = models.verifier.verify(output, face)
             }
+            reporter = null
             chosen[face.index] = ev
             val reason = when {
                 ev.layer == null || !ev.genderOk -> BlurReason.GENDER
@@ -330,6 +351,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
                 else -> null
             }
             if (reason != null) {
+                Diagnostics.log { "face ${face.index}: blurred ($reason)" }
                 layers[face.index] = blurLayer(photo, face, settings)
                 repaint(photo.image, output, layers.values, settings, painted)
                 check = models.verifier.verify(output, face)
@@ -458,6 +480,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
                 if (cancel()) throw CancelledException()
                 // Later rounds slide on through the donors as well as turning further.
                 val k = round * ((perRound + 1) / 2) + j
+                reporter?.candidate(tries, perRound * (config.maxEscalations + 1 - fromRound), round)
                 val ev = evaluate(photo, candidatePlan(face, traits, settings.seed, k, theta, used, round), settings, traits)
                 tries++
                 if (ev.accepted(config.targetSimilarity)) return ev.also { it.tries = tries; it.searched = round }
@@ -504,6 +527,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             if (cancel()) throw CancelledException()
             val target = if (maxCos == null) locked else IdentityMixer.pushAway(locked, face.embedding, maxCos)
             val plan = FacePlan(face, target, -1, IdentityMixer.angleDeg(target, face.embedding), locked = true, seed = settings.seed, round = round)
+            reporter?.candidate(tries, 3, round)
             val ev = evaluate(photo, plan, settings, traits)
             tries++
             if (!ev.genderOk) break
@@ -544,15 +568,24 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
      */
     private fun evaluate(photo: PreparedPhoto, plan: FacePlan, settings: AnonymizeSettings, traits: Traits): Evaluated {
         val face = plan.face
+        val t0 = System.nanoTime()
+        reporter?.sub("drawing the new face")
         val rendered = render(photo, plan, plan.round, traits)
+        val tRender = (System.nanoTime() - t0) / 1_000_000
         if (models.attributes != null && rendered.needsRestore) {
             val raw = buildLayer(photo, plan, settings, plan.round, traits, restore = false).first
             val quick = attributesOf(photo.image, face, raw)
             if (clearlyWrongGender(quick, traits)) {
+                Diagnostics.log { "  cand ${plan.candidate} round ${plan.round}: wrong gender before restoring (male %.2f), render $tRender ms".format(quick.maleProbability) }
                 return Evaluated(plan, null, quick, 1f, null, genderOk = false, ageOk = false, beardOk = false, beardRestored = false)
             }
         }
+        reporter?.sub("restoring detail and blending")
+        val t1 = System.nanoTime()
         val (layer, beardRestored) = buildLayer(photo, plan, settings, plan.round, traits)
+        val tLayer = (System.nanoTime() - t1) / 1_000_000
+        reporter?.sub("checking gender, beard and likeness")
+        val t2 = System.nanoTime()
         val attrs = models.attributes?.let { attributesOf(photo.image, face, layer) }
         val similarity = similarityOf(photo.image, face, layer)
         val before = info(photo, face).aligned128
@@ -566,10 +599,12 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         } else null
         val skinDistance = newSkin?.let { SkinTone.distance(it, traits.skin!!) }
         val skinOk = skinDistance == null || skinDistance <= SkinTone.MATCH
-        debug {
-            "  face %d round %d cand %d donors %s: sim %.3f male %.2f age %.0f skin %s hair %s%s".format(
+        val tCheck = (System.nanoTime() - t2) / 1_000_000
+        Diagnostics.log {
+            "  face %d round %d cand %d donors %s: sim %.3f male %.2f age %.0f skin %s hair %s%s | render %d ms, restore+blend %d ms, checks %d ms".format(
                 face.index, plan.round, plan.candidate, plan.donors, similarity, attrs?.maleProbability ?: -1f, attrs?.age ?: -1f,
                 skinDistance?.let { "%.2f".format(it) } ?: "-", change?.let { "%+.2f".format(it) } ?: "-", if (beardRestored) " (beard restored)" else "",
+                tRender, tLayer, tCheck,
             )
         }
         return Evaluated(
@@ -708,9 +743,31 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         }
     }
 
-    private fun debug(message: () -> String) {
-        if (DEBUG) println(message())
+    /**
+     * Fine-grained progress for the face being replaced: which candidate and
+     * which step of it, within that face's share of the progress bar.
+     */
+    private class Reporter(val listener: ProgressListener?, val label: String, val from: Float, val to: Float) {
+        private var done = 0
+        private var budget = 1
+        private var head = ""
+
+        fun step(what: String, fraction: Float) {
+            listener?.onProgress("$label: $what", from + (to - from) * fraction.coerceIn(0f, 1f))
+        }
+
+        fun candidate(tried: Int, maxTries: Int, round: Int) {
+            done = tried
+            budget = maxOf(maxTries, tried + 1)
+            head = "trying new face ${tried + 1} of up to $budget" + if (round > 0) " (round ${round + 1})" else ""
+            step(head, done.toFloat() / budget)
+        }
+
+        fun sub(what: String) = step("$head, $what", done.toFloat() / budget)
     }
+
+    /** The face being replaced right now (the anonymizer runs one photo at a time). */
+    @Volatile private var reporter: Reporter? = null
 
     companion object {
         /** The locked fake may resemble the face it was made from at most this much. */
@@ -722,7 +779,6 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         /** Similarity a round of candidates can be expected to win back at most. */
         private const val HOPELESS_PER_ROUND = 0.08f
 
-        private val DEBUG = System.getProperty("pikasso.debug") != null
 
         private const val ARCFACE = 112
         private const val ALIGNED = 128

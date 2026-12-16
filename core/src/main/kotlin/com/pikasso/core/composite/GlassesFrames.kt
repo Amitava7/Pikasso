@@ -69,7 +69,7 @@ object GlassesFrames {
         val lab = ImageOps.rgbToLab(crop)
         val eyeZone = eyeZone(w, h, eyes, eyeLabels)
         val dark = sunglasses(y, labels, interior, eyeZone, skin, lab)
-        if (System.getProperty("pikasso.debug") != null) println("  glasses: ${n} px labelled, sunglasses $dark")
+        com.pikasso.core.Diagnostics.log { "  glasses: $n px labelled, sunglasses $dark" }
 
         val frames = FloatImage(w, h, 1)
         for (i in 0 until p) {
