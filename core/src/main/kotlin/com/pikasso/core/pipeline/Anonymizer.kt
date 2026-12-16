@@ -420,6 +420,12 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         val round: Int = 0,
         /** Synthetic donors the target was rotated toward. */
         val donors: List<Int> = emptyList(),
+        /**
+         * Put the original's own beard back over the new face. False for the
+         * last-resort round: a bearded donor draws a beard of its own, because a
+         * big beard kept pixel for pixel keeps the face recognisable.
+         */
+        val ownBeard: Boolean = true,
     )
 
     /** One candidate, rendered and measured on the composited face. */
@@ -492,6 +498,24 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             // the threshold (typically small and blurry, where ArcFace finds everyone alike) will
             // be blurred anyway, so the remaining rounds are skipped.
             if (b != null && b.similarity > config.passThreshold + HOPELESS_PER_ROUND * (config.maxEscalations - round)) break
+        }
+        // A thick beard put back pixel for pixel can keep the whole face recognisable. Last
+        // round: bearded donors at the largest change, keeping the beard the swap draws.
+        if (traits.beard && renderer.workSpace(face).aligned && fromRound <= config.maxEscalations) {
+            Diagnostics.log { "face ${face.index}: no candidate passes with the original beard; trying drawn beards" }
+            for (j in 0 until perRound) {
+                if (cancel()) throw CancelledException()
+                reporter?.candidate(tries, tries + perRound - j, config.maxEscalations + 1)
+                reporter?.sub("with a new beard")
+                val dir = donorDirections?.direction(face.embedding, true, true, settings.seed, j, used, traits.skin, traits.age)
+                val theta = config.maxThetaDeg
+                val target = dir?.let { IdentityMixer.rotateAway(face.embedding, it.vector, theta) } ?: IdentityMixer.target(face.embedding, settings.seed, 50 + j, theta)
+                val plan = FacePlan(face, target, 100 + j, theta, seed = settings.seed, round = config.maxEscalations, donors = dir?.donorIds.orEmpty(), ownBeard = false)
+                val ev = evaluate(photo, plan, settings, traits)
+                tries++
+                if (ev.accepted(config.targetSimilarity)) return ev.also { it.tries = tries; it.searched = config.maxEscalations }
+                if (best == null || ev.betterThan(best, config.passThreshold)) best = ev
+            }
         }
         return best!!.also { it.tries = tries; it.searched = config.maxEscalations }
     }
@@ -579,6 +603,12 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
                 Diagnostics.log { "  cand ${plan.candidate} round ${plan.round}: wrong gender before restoring (male %.2f), render $tRender ms".format(quick.maleProbability) }
                 return Evaluated(plan, null, quick, 1f, null, genderOk = false, ageOk = false, beardOk = false, beardRestored = false)
             }
+            // Restoring shifts the likeness a few hundredths at most: one far too close is not worth it.
+            val rawSim = similarityOf(photo.image, face, raw)
+            if (rawSim > config.passThreshold + RAW_SKIP_MARGIN) {
+                Diagnostics.log { "  cand ${plan.candidate} round ${plan.round}: similarity %.3f before restoring, skipped | render $tRender ms".format(rawSim) }
+                return Evaluated(plan, null, quick, rawSim, null, genderOk = genderOk(quick, traits), ageOk = false, beardOk = false, beardRestored = false)
+            }
         }
         reporter?.sub("restoring detail and blending")
         val t1 = System.nanoTime()
@@ -594,6 +624,11 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         } else null
         val ageOk = !settings.keepAge || attrs == null || traits.age == null || abs(attrs.age - traits.age) <= config.ageTolerance
         val info = info(photo, face)
+        // A drawn beard must really be there: judged on the composited face like the original's was.
+        val drawnBeardOk = if (traits.beard && !plan.ownBeard && info.labels != null && layer.space.aligned == info.space.aligned) {
+            val composite = layer.space.read(photo.image).blendFrom(layer.rgb, layer.alpha)
+            FacialHair.analyse(composite, info.labels, info.keypoints)?.present == true
+        } else true
         val newSkin = if (traits.skin != null && info.labels != null && rendered.space.aligned == info.space.aligned) {
             SkinTone.measure(rendered.image, info.labels, info.keypoints, info.notSkin)
         } else null
@@ -610,7 +645,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         return Evaluated(
             plan, layer, attrs, similarity, change,
             genderOk = genderOk(attrs, traits), ageOk = ageOk,
-            beardOk = change == null || change <= if (beardRestored) FacialHair.TOLERANCE_RESTORED else FacialHair.TOLERANCE,
+            beardOk = drawnBeardOk && (change == null || change <= if (beardRestored || !plan.ownBeard) FacialHair.TOLERANCE_RESTORED else FacialHair.TOLERANCE),
             beardRestored = beardRestored, skinOk = skinOk,
         )
     }
@@ -679,7 +714,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         if (!rendered.ownsMask) for (i in alpha.data.indices) alpha.data[i] = minOf(alpha.data[i], rendered.coverage.data[i])
         else mask.frames?.let { f -> for (i in alpha.data.indices) alpha.data[i] *= 1f - f.data[i] }
         // Renderers that choose their own area (profile inpainting) redraw the beard instead.
-        val beard = info.beard?.takeIf { sameSpace && !rendered.ownsMask && it.mask.width == alpha.width }
+        val beard = info.beard?.takeIf { plan.ownBeard && sameSpace && !rendered.ownsMask && it.mask.width == alpha.width }
         if (beard != null) for (i in alpha.data.indices) alpha.data[i] *= 1f - beard.mask.data[i]
         // Skin statistics from skin only: a beard parsed as skin would drag the new face toward its colour.
         val skinMask = info.notSkin?.takeIf { sameSpace && it.width == mask.skin.width }?.let { ns ->
@@ -775,6 +810,9 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
 
         /** How far the new face's male probability may move from an unsure original's. */
         const val UNSURE_GENDER_DRIFT = 0.2f
+
+        /** A candidate this far above the pass threshold before restoring is not restored. */
+        private const val RAW_SKIP_MARGIN = 0.15f
 
         /** Similarity a round of candidates can be expected to win back at most. */
         private const val HOPELESS_PER_ROUND = 0.08f

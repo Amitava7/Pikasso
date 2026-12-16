@@ -179,6 +179,9 @@ class AndroidSessionFactory(
                         "enable_htp_fp16_precision" to "1",
                     ),
                 )
+                // All or nothing: a model the NPU only partly takes would otherwise run mostly
+                // on the CPU fallback (slower than plain CPU) without saying so.
+                opts.addConfigEntry("session.disable_cpu_ep_fallback", "1")
             }
             Backend.NNAPI_FP16 -> opts.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16, NNAPIFlags.CPU_DISABLED))
             Backend.WEBGPU -> opts.addWebGPU(emptyMap())
@@ -206,7 +209,7 @@ class AndroidSessionFactory(
     }
 
     private fun key(spec: ModelSpec, file: File, backend: Backend) =
-        "${spec.id}|${file.length()}|${file.lastModified()}|${backend.name}|${BuildConfig.VERSION_CODE}"
+        "${spec.id}|${file.length()}|${file.lastModified()}|${backend.name}|${BuildConfig.VERSION_NAME}|$RULES"
 
     private fun remember(key: String, d: BackendDecision) {
         synchronized(decisions) {
@@ -288,6 +291,9 @@ class AndroidSessionFactory(
 
     companion object {
         private const val TAG = "PikassoBackend"
+
+        /** Bumped when the way backends are tried changes, so earlier verdicts are re-checked. */
+        private const val RULES = 2
     }
 }
 

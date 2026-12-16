@@ -62,7 +62,7 @@ class ArcFaceVerifier(
         val rotations = listOf(0, face.detection.passRotation).distinct()
         val found = detector.detect(
             output,
-            DetectOptions(minFaceSize = 16, scoreThreshold = 0.35f, rotations = rotations, tileRotations = rotations, region = region),
+            DetectOptions(minFaceSize = max(16, (max(b.width, b.height) * 0.4f).toInt()), scoreThreshold = 0.35f, rotations = rotations, tileRotations = rotations, region = region),
         )
         val match = found.maxByOrNull { it.box.iou(b) }?.takeIf { it.box.iou(b) > 0.3f }
         val atOriginal = Embeddings.dot(embedder.embed(output, face.keypoints), face.embedding)

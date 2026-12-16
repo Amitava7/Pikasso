@@ -90,7 +90,8 @@ object TestSetRunner {
         val registry = ModelRegistry(DirectoryModelLocator(models), CpuSessionFactory(Runtime.getRuntime().availableProcessors()))
         val anonymizer = Anonymizer(PipelineFactory.build(registry))
         val rows = ArrayList<FaceRow>()
-        val settings = AnonymizeSettings()
+        // -Dpikasso.difference=70 tries another "How different" angle.
+        val settings = AnonymizeSettings(difference = System.getProperty("pikasso.difference")?.toFloatOrNull() ?: 80f)
         // Comma-separated categories or file-name fragments; empty runs everything.
         val filters = only.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val entries = manifest.images.filter { e -> filters.isEmpty() || filters.any { e.file.contains(it) || e.category == it } }

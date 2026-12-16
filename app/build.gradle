@@ -14,7 +14,8 @@ android {
         // Android 14+: the app targets current flagships (Galaxy S24 Ultra and later).
         minSdk 34
         targetSdk 36
-        versionCode 1
+        // CI builds count up, so each installs over the last.
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
         versionName '0.1.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
