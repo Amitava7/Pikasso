@@ -69,6 +69,7 @@ import com.pikasso.core.ml.ModelCatalog
 import com.pikasso.app.work.kept
 import com.pikasso.core.pipeline.BlurReason
 import com.pikasso.core.pipeline.FaceOutcome
+import com.pikasso.core.pipeline.ChangeLevel
 import com.pikasso.core.pipeline.FaceSelection
 import com.pikasso.core.pipeline.IdentityMode
 import com.pikasso.core.restore.RestorerKind
@@ -134,7 +135,8 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
             // ---- per-face scores ----
             if (s.faces.isNotEmpty()) {
                 Text(
-                    "Similarity to the original (ArcFace): below 0.25 not matched, up to 0.40 borderline, above recognisable",
+                    "Similarity to the original (ArcFace): below 0.25 not matched, up to 0.40 borderline, above recognisable" +
+                        if (s.settings.change == ChangeLevel.STRONG) "" else ". Light and Medium stay above on purpose.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -163,6 +165,29 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
             LogPanel(Modifier.padding(vertical = 4.dp), initiallyOpen = s.busy)
 
             // ---- identity ----
+            Section("How much to change") {
+                Choice(
+                    listOf(ChangeLevel.LIGHT to "Light", ChangeLevel.MEDIUM to "Medium", ChangeLevel.STRONG to "Strong"),
+                    s.settings.change,
+                    { level ->
+                        // Each level starts from the angle that suits it; the slider still fine-tunes.
+                        val angle = when (level) { ChangeLevel.LIGHT -> 40f; ChangeLevel.MEDIUM -> 65f; ChangeLevel.STRONG -> 80f }
+                        vm.change { it.copy(change = level, difference = angle) }
+                    },
+                )
+                Text(
+                    when (s.settings.change) {
+                        ChangeLevel.LIGHT -> "A little different: same age, skin, beard and look, different eyes, brows, nose and mouth. " +
+                            "People who know you may still recognise you, and face-recognition software usually still matches."
+                        ChangeLevel.MEDIUM -> "Clearly a different person to most people; face-recognition software may still match."
+                        ChangeLevel.STRONG -> "Changed until face-recognition software no longer matches the face (below 0.25); " +
+                            "a face that cannot get there is blurred."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
             Section("New identity") {
                 SliderRow(
                     "How different", s.settings.difference, 0f..90f, { "${it.roundToInt()}°" },
@@ -199,7 +224,7 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
                 }
                 Text("Faces", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
                 Choice(
-                    listOf(FaceSelection.ALL to "All faces", FaceSelection.LARGEST to "Largest only"),
+                    listOf(FaceSelection.MINE to "Only my face", FaceSelection.ALL to "All faces", FaceSelection.LARGEST to "Largest only"),
                     s.settings.faces, { f -> vm.change { it.copy(faces = f) } },
                 )
             }

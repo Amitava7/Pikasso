@@ -16,7 +16,23 @@ enum class IdentityMode {
 }
 
 @Serializable
-enum class FaceSelection { ALL, LARGEST }
+enum class FaceSelection {
+    ALL,
+    LARGEST,
+
+    /** Only faces of the person the preset was set up with (the preset keeps their face). */
+    MINE,
+}
+
+/**
+ * How far a face is changed. STRONG: until face recognition no longer matches
+ * it (similarity below 0.25, blurred at 0.30). MEDIUM: below 0.38 (blurred at
+ * 0.45). LIGHT: a small, natural change (same look, different features; the
+ * person's own beard is always kept), which face recognition will usually
+ * still match; blurred only when it barely changed (0.78).
+ */
+@Serializable
+enum class ChangeLevel { LIGHT, MEDIUM, STRONG }
 
 /** The "Realism" section. */
 @Serializable
@@ -54,6 +70,7 @@ data class AnonymizeSettings(
     val keepAge: Boolean = true,
     val identityMode: IdentityMode = IdentityMode.EACH_OWN,
     val faces: FaceSelection = FaceSelection.ALL,
+    val change: ChangeLevel = ChangeLevel.STRONG,
     val realism: RealismSettings = RealismSettings(),
 ) {
     init {

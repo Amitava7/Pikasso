@@ -82,6 +82,10 @@ data class PipelineConfig(
     val ageTolerance: Float = 6f,
     /** How surely, beyond even odds, the new face must read as the original's gender. */
     val genderMargin: Float = 0.15f,
+    /** Last resort for a thick beard: bearded donors drawing a beard of their own (a big change). */
+    val drawnBeardFallback: Boolean = true,
+    /** Facial-hair change allowed when the original beard was put back (the beard is the original's). */
+    val beardToleranceRestored: Float = FacialHair.TOLERANCE_RESTORED,
     /**
      * Rotate bearded faces toward bearded donors. The original's beard is put
      * back over the new face either way; a clean-shaven donor keeps the swap
@@ -89,6 +93,17 @@ data class PipelineConfig(
      */
     val beardedDonors: Boolean = false,
 )
+
+/**
+ * The thresholds for a change level. Strong is the brief's bar (face
+ * recognition no longer matches); Light accepts faces that only look a
+ * little different, which face recognition will usually still match.
+ */
+fun PipelineConfig.forLevel(level: ChangeLevel): PipelineConfig = when (level) {
+    ChangeLevel.STRONG -> this
+    ChangeLevel.MEDIUM -> copy(targetSimilarity = 0.38f, passThreshold = 0.45f)
+    ChangeLevel.LIGHT -> copy(targetSimilarity = 0.68f, passThreshold = 0.80f, drawnBeardFallback = false, beardToleranceRestored = 1.0f)
+}
 
 /** Progress callback: stage name and 0..1 overall progress. */
 fun interface ProgressListener {
@@ -213,6 +228,9 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
 
     private val donorDirections = models.donors?.takeIf { it.size > 0 }?.let { DonorDirections(it) }
 
+    /** The thresholds for the photo being processed: [config] adjusted to its change level. */
+    @Volatile private var cfg: PipelineConfig = config
+
     // ---- analysis ----------------------------------------------------------------
 
     fun prepare(image: PixelImage, progress: ProgressListener? = null, cancel: () -> Boolean = { false }): PreparedPhoto {
@@ -276,14 +294,23 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         locked: FloatArray? = null,
         progress: ProgressListener? = null,
         cancel: () -> Boolean = { false },
+        /** With [FaceSelection.MINE]: the owner's face (its original ArcFace embedding). */
+        owner: FloatArray? = null,
     ): AnonymizeResult {
         require(output.width == photo.image.width && output.height == photo.image.height)
+        cfg = config.forLevel(settings.change)
+        Diagnostics.log { "change level ${settings.change}: aim below %.2f, blur at %.2f".format(cfg.targetSimilarity, cfg.passThreshold) }
         val timings = LinkedHashMap<String, Long>()
         val faces = photo.faces
         val primary = faces.maxByOrNull { it.box.area }
         val selected = when (settings.faces) {
             FaceSelection.ALL -> faces
             FaceSelection.LARGEST -> listOfNotNull(primary)
+            FaceSelection.MINE -> if (owner == null) listOfNotNull(primary) else faces.filter { f ->
+                val sim = Embeddings.dot(Embeddings.normalised(owner), f.embedding)
+                Diagnostics.log { "face ${f.index}: %.2f like the owner's face".format(sim) }
+                sim >= OWNER_MATCH
+            }
         }.sortedByDescending { it.box.area }
 
         var lockedTarget = locked?.let { Embeddings.normalised(it) }
@@ -332,7 +359,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             var check = models.verifier.verify(output, face)
             var attempts = ev.tries
             Diagnostics.log { "face ${face.index}: verified similarity %.3f, found again ${check.redetected}".format(check.similarity) }
-            while (ev.layer != null && check.similarity >= config.targetSimilarity && ev.searched < config.maxEscalations) {
+            while (ev.layer != null && check.similarity >= cfg.targetSimilarity && ev.searched < cfg.maxEscalations) {
                 progress?.onProgress("Face ${face.index + 1} still resembles the original, changing it more", 0.85f)
                 reporter = Reporter(progress, "Face ${face.index + 1}, changing it more", 0.82f, 0.9f)
                 ev = choosePlan(photo, face, settings, cancel, used, fromRound = ev.searched + 1)
@@ -347,7 +374,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             chosen[face.index] = ev
             val reason = when {
                 ev.layer == null || !ev.genderOk -> BlurReason.GENDER
-                check.similarity >= config.passThreshold -> BlurReason.RESEMBLES_ORIGINAL
+                check.similarity >= cfg.passThreshold -> BlurReason.RESEMBLES_ORIGINAL
                 else -> null
             }
             if (reason != null) {
@@ -371,7 +398,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             val o = outcomes.getValue(face.index)
             if (o.blurred) continue
             val check = models.verifier.verify(output, face)
-            if (check.similarity >= config.passThreshold) {
+            if (check.similarity >= cfg.passThreshold) {
                 layers[face.index] = blurLayer(photo, face, settings)
                 repaint(photo.image, output, layers.values, settings, painted)
                 val after = models.verifier.verify(output, face)
@@ -477,47 +504,47 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
     ): Evaluated {
         val traits = info(photo, face).traits
         val renderer = models.renderers.choose(face)
-        val perRound = minOf(config.candidates, renderer.maxCandidates).coerceAtLeast(1)
+        val perRound = minOf(cfg.candidates, renderer.maxCandidates).coerceAtLeast(1)
         var best: Evaluated? = null
         var tries = 0
-        for (round in fromRound..config.maxEscalations) {
-            val theta = min(settings.difference + round * config.escalationStepDeg, config.maxThetaDeg)
+        for (round in fromRound..cfg.maxEscalations) {
+            val theta = min(settings.difference + round * cfg.escalationStepDeg, cfg.maxThetaDeg)
             for (j in 0 until perRound) {
                 if (cancel()) throw CancelledException()
                 // Later rounds slide on through the donors as well as turning further.
                 val k = round * ((perRound + 1) / 2) + j
-                reporter?.candidate(tries, perRound * (config.maxEscalations + 1 - fromRound), round)
+                reporter?.candidate(tries, perRound * (cfg.maxEscalations + 1 - fromRound), round)
                 val ev = evaluate(photo, candidatePlan(face, traits, settings.seed, k, theta, used, round), settings, traits)
                 tries++
-                if (ev.accepted(config.targetSimilarity)) return ev.also { it.tries = tries; it.searched = round }
-                if (best == null || ev.betterThan(best, config.passThreshold)) best = ev
+                if (ev.accepted(cfg.targetSimilarity)) return ev.also { it.tries = tries; it.searched = round }
+                if (best == null || ev.betterThan(best, cfg.passThreshold)) best = ev
             }
             val b = best
-            if (b != null && b.keepsTraits && b.similarity < config.passThreshold) return b.also { it.tries = tries; it.searched = round }
+            if (b != null && b.keepsTraits && b.similarity < cfg.passThreshold) return b.also { it.tries = tries; it.searched = round }
             // Each round lowers the similarity a few hundredths at most: a face still far above
             // the threshold (typically small and blurry, where ArcFace finds everyone alike) will
             // be blurred anyway, so the remaining rounds are skipped.
-            if (b != null && b.similarity > config.passThreshold + HOPELESS_PER_ROUND * (config.maxEscalations - round)) break
+            if (b != null && b.similarity > cfg.passThreshold + HOPELESS_PER_ROUND * (cfg.maxEscalations - round)) break
         }
         // A thick beard put back pixel for pixel can keep the whole face recognisable. Last
         // round: bearded donors at the largest change, keeping the beard the swap draws.
-        if (traits.beard && renderer.workSpace(face).aligned && fromRound <= config.maxEscalations) {
+        if (cfg.drawnBeardFallback && traits.beard && renderer.workSpace(face).aligned && fromRound <= cfg.maxEscalations) {
             Diagnostics.log { "face ${face.index}: no candidate passes with the original beard; trying drawn beards" }
             for (j in 0 until perRound) {
                 if (cancel()) throw CancelledException()
-                reporter?.candidate(tries, tries + perRound - j, config.maxEscalations + 1)
+                reporter?.candidate(tries, tries + perRound - j, cfg.maxEscalations + 1)
                 reporter?.sub("with a new beard")
                 val dir = donorDirections?.direction(face.embedding, true, true, settings.seed, j, used, traits.skin, traits.age)
-                val theta = config.maxThetaDeg
+                val theta = cfg.maxThetaDeg
                 val target = dir?.let { IdentityMixer.rotateAway(face.embedding, it.vector, theta) } ?: IdentityMixer.target(face.embedding, settings.seed, 50 + j, theta)
-                val plan = FacePlan(face, target, 100 + j, theta, seed = settings.seed, round = config.maxEscalations, donors = dir?.donorIds.orEmpty(), ownBeard = false)
+                val plan = FacePlan(face, target, 100 + j, theta, seed = settings.seed, round = cfg.maxEscalations, donors = dir?.donorIds.orEmpty(), ownBeard = false)
                 val ev = evaluate(photo, plan, settings, traits)
                 tries++
-                if (ev.accepted(config.targetSimilarity)) return ev.also { it.tries = tries; it.searched = config.maxEscalations }
-                if (best == null || ev.betterThan(best, config.passThreshold)) best = ev
+                if (ev.accepted(cfg.targetSimilarity)) return ev.also { it.tries = tries; it.searched = cfg.maxEscalations }
+                if (best == null || ev.betterThan(best, cfg.passThreshold)) best = ev
             }
         }
-        return best!!.also { it.tries = tries; it.searched = config.maxEscalations }
+        return best!!.also { it.tries = tries; it.searched = cfg.maxEscalations }
     }
 
     private fun candidatePlan(face: FaceAnalysis, traits: Traits, seed: Long, k: Int, theta: Float, used: Set<Int>, round: Int): FacePlan {
@@ -525,7 +552,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         // only new faces that read as unsure as the original did.
         val male = if (traits.genderCertain || k % 2 == 0) traits.male else !traits.male
         val dir = donorDirections?.direction(
-            face.embedding, male, traits.beard && config.beardedDonors && male == traits.male, seed, k, used, traits.skin, traits.age,
+            face.embedding, male, traits.beard && cfg.beardedDonors && male == traits.male, seed, k, used, traits.skin, traits.age,
         )
         return if (dir != null) {
             FacePlan(face, IdentityMixer.rotateAway(face.embedding, dir.vector, theta), k, theta, seed = seed, round = round, donors = dir.donorIds)
@@ -555,13 +582,13 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             val ev = evaluate(photo, plan, settings, traits)
             tries++
             if (!ev.genderOk) break
-            if (ev.accepted(config.targetSimilarity)) return ev.also { it.tries = tries; it.searched = config.maxEscalations }
-            if (best == null || ev.betterThan(best, config.passThreshold)) best = ev
+            if (ev.accepted(cfg.targetSimilarity)) return ev.also { it.tries = tries; it.searched = cfg.maxEscalations }
+            if (best == null || ev.betterThan(best, cfg.passThreshold)) best = ev
         }
         val b = best
-        if (b != null && b.genderOk && b.layer != null && b.similarity < config.passThreshold) {
+        if (b != null && b.genderOk && b.layer != null && b.similarity < cfg.passThreshold) {
             // Kept as the locked fake: a further search would hand this face an identity of its own.
-            return b.also { it.tries = tries; it.searched = config.maxEscalations }
+            return b.also { it.tries = tries; it.searched = cfg.maxEscalations }
         }
         return choosePlan(photo, face, settings, cancel, used).also { it.tries += tries }
     }
@@ -605,7 +632,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             }
             // Restoring shifts the likeness a few hundredths at most: one far too close is not worth it.
             val rawSim = similarityOf(photo.image, face, raw)
-            if (rawSim > config.passThreshold + RAW_SKIP_MARGIN) {
+            if (rawSim > cfg.passThreshold + RAW_SKIP_MARGIN) {
                 Diagnostics.log { "  cand ${plan.candidate} round ${plan.round}: similarity %.3f before restoring, skipped | render $tRender ms".format(rawSim) }
                 return Evaluated(plan, null, quick, rawSim, null, genderOk = genderOk(quick, traits), ageOk = false, beardOk = false, beardRestored = false)
             }
@@ -622,7 +649,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         val change = if (before != null && rendered.space.aligned) {
             FacialHair.cost(before, Anonymizer.previewThrough(photo.image, layer, alignment128(face), ALIGNED))
         } else null
-        val ageOk = !settings.keepAge || attrs == null || traits.age == null || abs(attrs.age - traits.age) <= config.ageTolerance
+        val ageOk = !settings.keepAge || attrs == null || traits.age == null || abs(attrs.age - traits.age) <= cfg.ageTolerance
         val info = info(photo, face)
         // A drawn beard must really be there: judged on the composited face like the original's was.
         val drawnBeardOk = if (traits.beard && !plan.ownBeard && info.labels != null && layer.space.aligned == info.space.aligned) {
@@ -645,7 +672,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         return Evaluated(
             plan, layer, attrs, similarity, change,
             genderOk = genderOk(attrs, traits), ageOk = ageOk,
-            beardOk = drawnBeardOk && (change == null || change <= if (beardRestored || !plan.ownBeard) FacialHair.TOLERANCE_RESTORED else FacialHair.TOLERANCE),
+            beardOk = drawnBeardOk && (change == null || change <= if (beardRestored || !plan.ownBeard) cfg.beardToleranceRestored else FacialHair.TOLERANCE),
             beardRestored = beardRestored, skinOk = skinOk,
         )
     }
@@ -657,7 +684,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
     private fun genderOk(got: Attributes?, traits: Traits): Boolean {
         got ?: return true
         if (!traits.genderCertain) return abs(got.maleProbability - traits.maleProbability) <= UNSURE_GENDER_DRIFT
-        val margin = min(config.genderMargin, (abs(traits.maleProbability - 0.5f) - 0.05f).coerceAtLeast(0f))
+        val margin = min(cfg.genderMargin, (abs(traits.maleProbability - 0.5f) - 0.05f).coerceAtLeast(0f))
         return if (traits.male) got.maleProbability >= 0.5f + margin else got.maleProbability <= 0.5f - margin
     }
 
@@ -810,6 +837,9 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
 
         /** How far the new face's male probability may move from an unsure original's. */
         const val UNSURE_GENDER_DRIFT = 0.2f
+
+        /** With "Only my face", a face at least this like the owner's is the owner (ArcFace, same person). */
+        const val OWNER_MATCH = 0.40f
 
         /** A candidate this far above the pass threshold before restoring is not restored. */
         private const val RAW_SKIP_MARGIN = 0.15f

@@ -93,6 +93,29 @@ class PresetCodecTest {
     }
 
     @Test
+    fun onlyMyFacePresetKeepsTheOwnersFace() {
+        val p = preset().copy(
+            settings = AnonymizeSettings(faces = FaceSelection.MINE, change = ChangeLevel.LIGHT, difference = 50f),
+            ownerEmbedding = embedding(9),
+        )
+        val back = PresetCodec.decode(PresetCodec.encode(p))
+        assertEquals(p, back)
+        assertEquals(ChangeLevel.LIGHT, back.settings.change)
+        // Presets from before change levels load as Strong, the old behaviour.
+        assertEquals(ChangeLevel.STRONG, PresetCodec.decode("""{"id":"x","name":"Old","createdAt":1,"settings":{}}""").settings.change)
+    }
+
+    @Test
+    fun changeLevelsLoosenTheThresholds() {
+        val base = PipelineConfig()
+        assertEquals(base, base.forLevel(ChangeLevel.STRONG))
+        val light = base.forLevel(ChangeLevel.LIGHT)
+        assertTrue(light.targetSimilarity > base.forLevel(ChangeLevel.MEDIUM).targetSimilarity)
+        assertTrue(light.passThreshold > light.targetSimilarity)
+        assertTrue(!light.drawnBeardFallback, "a light change always keeps the person's own beard")
+    }
+
+    @Test
     fun rejectsBadPresets() {
         val good = PresetCodec.encode(preset())
         assertFailsWith<IllegalArgumentException> { PresetCodec.decode(good.replace("\"format\": 1", "\"format\": 2")) }

@@ -168,5 +168,6 @@ fun PresetsScreen(onEdit: (String?) -> Unit) {
 private fun summary(p: Preset): String {
     val s = p.settings
     val mode = if (s.identityMode == IdentityMode.SAME_FAKE) "same fake everywhere" else "own fake per person"
-    return "${s.difference.roundToInt()}° · seed ${s.seed} · $mode" + if (s.keepAge) " · keeps age" else ""
+    val who = if (s.faces == com.pikasso.core.pipeline.FaceSelection.MINE) " · only my face" else ""
+    return "${s.change.name.lowercase().replaceFirstChar { it.uppercase() }} change · ${s.difference.roundToInt()}° · seed ${s.seed} · $mode$who" + if (s.keepAge) " · keeps age" else ""
 }

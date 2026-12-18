@@ -14,6 +14,7 @@ import com.pikasso.core.pipeline.AnonymizeSettings
 import com.pikasso.core.pipeline.Anonymizer
 import com.pikasso.core.pipeline.CancelledException
 import com.pikasso.core.pipeline.FaceOutcome
+import com.pikasso.core.pipeline.FaceSelection
 import com.pikasso.core.pipeline.IdentityMode
 import com.pikasso.core.pipeline.PreparedPhoto
 import com.pikasso.core.pipeline.Preset
@@ -75,6 +76,8 @@ class EditorSession(private val app: Application) {
     private var lastLocked: FloatArray? = null
     private var thumbnail: Bitmap? = null
     private var job: Job? = null
+    /** The setup photo's main face, kept in a preset made with "Only my face". */
+    private var owner: FloatArray? = null
 
     /** Starts editing [presetId]; reopening the one already open keeps the photo and the preview. */
     fun open(presetId: String?) {
@@ -82,7 +85,7 @@ class EditorSession(private val app: Application) {
         stop()
         opened = true
         editing = presetId
-        source = null; prepared = null; lastLocked = null; thumbnail = null
+        source = null; prepared = null; lastLocked = null; thumbnail = null; owner = null
         val p = g.presets.get(presetId)
         _state.value = if (p != null) EditorState(presetId = p.id, name = p.name, settings = p.settings, locked = p.lockedEmbedding) else EditorState()
     }
@@ -162,7 +165,9 @@ class EditorSession(private val app: Application) {
                     val photo = prepared ?: a.prepare(original, progress, cancelled).also { prepared = it }
                     val overlay = OverlayImage(original)
                     val locked = if (s.settings.identityMode == IdentityMode.SAME_FAKE) s.locked else null
-                    val result = a.anonymize(photo, overlay, s.settings, locked, progress, cancelled)
+                    // The setup photo's largest face is the owner: "Only my face" changes faces like it.
+                    owner = photo.faces.maxByOrNull { it.box.area }?.embedding
+                    val result = a.anonymize(photo, overlay, s.settings, locked, progress, cancelled, owner = owner)
                     val out = bmp.copy(Bitmap.Config.ARGB_8888, true)
                     overlay.applyTo(BitmapImage(out))
                     val primary = photo.faces.firstOrNull { it.index == result.primaryFace }
@@ -206,6 +211,7 @@ class EditorSession(private val app: Application) {
             // Only an identity that was actually rendered with these settings is stored.
             lockedEmbedding = if (s.canSave && !s.stale) lastLocked else s.locked,
             thumbnailPng = thumbnail?.let { Base64.getEncoder().encodeToString(PhotoIO.png(it)) } ?: existing?.thumbnailPng,
+            ownerEmbedding = if (s.settings.faces == FaceSelection.MINE) owner ?: existing?.ownerEmbedding else null,
         )
         g.presets.save(preset)
         g.settings.update { it.copy(onboarded = true, defaultPresetId = it.defaultPresetId ?: preset.id) }

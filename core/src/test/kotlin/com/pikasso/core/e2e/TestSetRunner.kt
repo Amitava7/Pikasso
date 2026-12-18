@@ -88,10 +88,22 @@ object TestSetRunner {
         else TestManifest(File(testset, "images").listFiles()!!.filter { it.extension.lowercase() in setOf("jpg", "jpeg", "png") }.sorted().map { TestEntry(it.name, "uncategorised") })
         val out = File(testset, "out").apply { mkdirs() }
         val registry = ModelRegistry(DirectoryModelLocator(models), CpuSessionFactory(Runtime.getRuntime().availableProcessors()))
-        val anonymizer = Anonymizer(PipelineFactory.build(registry))
+        // -Dpikasso.pass=0.5 -Dpikasso.target=0.45 try looser thresholds.
+        val defaults = com.pikasso.core.pipeline.PipelineConfig()
+        val anonymizer = Anonymizer(
+            PipelineFactory.build(registry),
+            defaults.copy(
+                passThreshold = System.getProperty("pikasso.pass")?.toFloatOrNull() ?: defaults.passThreshold,
+                targetSimilarity = System.getProperty("pikasso.target")?.toFloatOrNull() ?: defaults.targetSimilarity,
+            ),
+        )
         val rows = ArrayList<FaceRow>()
         // -Dpikasso.difference=70 tries another "How different" angle.
-        val settings = AnonymizeSettings(difference = System.getProperty("pikasso.difference")?.toFloatOrNull() ?: 80f)
+        // -Dpikasso.change=LIGHT tries another change level.
+        val settings = AnonymizeSettings(
+            difference = System.getProperty("pikasso.difference")?.toFloatOrNull() ?: 80f,
+            change = System.getProperty("pikasso.change")?.let { com.pikasso.core.pipeline.ChangeLevel.valueOf(it) } ?: com.pikasso.core.pipeline.ChangeLevel.STRONG,
+        )
         // Comma-separated categories or file-name fragments; empty runs everything.
         val filters = only.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val entries = manifest.images.filter { e -> filters.isEmpty() || filters.any { e.file.contains(it) || e.category == it } }

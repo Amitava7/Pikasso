@@ -125,6 +125,21 @@ the same fake identity. "Each person gets their own fake" derives a new
 identity per face from the same angle-and-seed recipe; two people in one photo
 never share a donor.
 
+**Change levels.** "How much to change" sets how far the search goes:
+
+| Level | Default θ | Aims below | Blurs above | Meant for |
+|---|---|---|---|---|
+| Light | 40° | 0.68 | 0.80 | "Me, but a little different": same age, skin, beard and look, different eyes, brows, nose and mouth. Face-recognition software usually still matches. |
+| Medium | 65° | 0.38 | 0.45 | A different person to most people; software may still match. |
+| Strong | 80° | 0.25 | 0.30 | Not matched by face-recognition software (the default). |
+
+Light always keeps the person's own beard and never draws a new one.
+
+**Only my face.** With "Only my face", the preset remembers the largest face in
+the setup photo (its ArcFace embedding, stored in the preset). In a batch, only
+faces that match it (similarity ≥ 0.40) are changed; everyone else is left as
+they are.
+
 ### Profile renderer (optional)
 
 InSwapper was trained mostly on frontal and three-quarter faces. Past about
@@ -229,7 +244,9 @@ included.
    * "How different" (θ), and a seed with "🎲 Try another face".
    * "Keep age", and the identity mode. Gender, beard and glasses are always
      kept.
-   * Which faces: all, or the largest only.
+   * "How much to change": Light, Medium or Strong (see "Change levels").
+   * Which faces: only my face (the largest face in the setup photo, matched
+     in every batch photo), all, or the largest only.
    * Under "Realism": restorer, restore strength, fidelity, skin-tone match,
      mask size, edge softness and grain.
 

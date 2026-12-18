@@ -109,7 +109,7 @@ class AnonymizeWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     }
                 }
                 val photo = anonymizer.prepare(original, progress) { isStopped }
-                anonymizer.anonymize(photo, output, preset.settings, preset.lockedEmbedding, progress) { isStopped }
+                anonymizer.anonymize(photo, output, preset.settings, preset.lockedEmbedding, progress, { isStopped }, owner = preset.ownerEmbedding)
             }
             // The original pixels are no longer needed: write the changed tiles into the same bitmap.
             output.applyTo(original)

@@ -34,13 +34,21 @@ data class Preset(
     val lockedEmbedding: FloatArray? = null,
     /** PNG bytes, base64. */
     val thumbnailPng: String? = null,
+    /**
+     * With "Only my face": the owner's own face (its ArcFace embedding), so
+     * batches change only that person. Stays in the app; included if the
+     * preset is exported.
+     */
+    @Serializable(with = EmbeddingSerializer::class)
+    val ownerEmbedding: FloatArray? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is Preset) return false
         return format == other.format && id == other.id && name == other.name && createdAt == other.createdAt &&
             settings == other.settings && thumbnailPng == other.thumbnailPng &&
-            (lockedEmbedding?.contentEquals(other.lockedEmbedding) ?: (other.lockedEmbedding == null))
+            (lockedEmbedding?.contentEquals(other.lockedEmbedding) ?: (other.lockedEmbedding == null)) &&
+            (ownerEmbedding?.contentEquals(other.ownerEmbedding) ?: (other.ownerEmbedding == null))
     }
 
     override fun hashCode(): Int {
