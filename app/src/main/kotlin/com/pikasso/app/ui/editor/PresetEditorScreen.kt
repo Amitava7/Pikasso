@@ -171,8 +171,11 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
                     s.settings.change,
                     { level ->
                         // Each level starts from the angle that suits it; the slider still fine-tunes.
-                        val angle = when (level) { ChangeLevel.LIGHT -> 40f; ChangeLevel.MEDIUM -> 65f; ChangeLevel.STRONG -> 80f }
-                        vm.change { it.copy(change = level, difference = angle) }
+                        when (level) {
+                            ChangeLevel.LIGHT -> vm.pickedLook()
+                            ChangeLevel.MEDIUM -> vm.change { it.copy(change = level, difference = 65f, look = null) }
+                            ChangeLevel.STRONG -> vm.change { it.copy(change = level, difference = 80f, look = null) }
+                        }
                     },
                 )
                 Text(
@@ -189,6 +192,16 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
             }
 
             Section("New identity") {
+                if (s.settings.ownLook) {
+                    if (s.settings.look != null) {
+                        Text(
+                            "Using your chosen face: the same one in every photo, and never blurred.",
+                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    } else {
+                        TextButton(onClick = vm::pickedLook) { Text("Back to your chosen face") }
+                    }
+                }
                 SliderRow(
                     "How different", s.settings.difference, 0f..90f, { "${it.roundToInt()}°" },
                     onCommit = { v -> vm.change { it.copy(difference = v.roundToInt().toFloat()) } },
@@ -257,6 +270,9 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
                     help = "Larger replaces more of the jaw and forehead: less of the original shape survives.")
                 SliderRow("Edge softness", realism.edgeSoftness, 0f..1f, ::pct,
                     onCommit = { v -> vm.change { it.copy(realism = it.realism.copy(edgeSoftness = v)) } })
+                SliderRow("Skin texture", realism.skinTexture, 0f..1f, ::pct,
+                    onCommit = { v -> vm.change { it.copy(realism = it.realism.copy(skinTexture = v)) } },
+                    help = "Lays the photo's real pores and marks over the new face. Lower is smoother.")
                 SliderRow("Grain", realism.grain, 0f..1f, ::pct,
                     onCommit = { v -> vm.change { it.copy(realism = it.realism.copy(grain = v)) } },
                     help = "Matches the photo's sensor noise so the new face does not look pasted on.")

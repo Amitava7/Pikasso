@@ -36,7 +36,7 @@ import kotlin.random.Random
 data class EditorState(
     val presetId: String? = null,
     val name: String = "",
-    val settings: AnonymizeSettings = AnonymizeSettings(),
+    val settings: AnonymizeSettings = AnonymizeSettings.pickedLook(),
     /** The identity locked in the preset being edited; cleared when an identity setting changes. */
     val locked: FloatArray? = null,
     val before: ImageBitmap? = null,
@@ -115,7 +115,8 @@ class EditorSession(private val app: Application) {
         val new = next(old)
         if (new == old) return
         val identityChanged = new.difference != old.difference || new.seed != old.seed ||
-            new.keepAge != old.keepAge || new.identityMode != old.identityMode
+            new.keepAge != old.keepAge || new.identityMode != old.identityMode ||
+            new.look != old.look || new.change != old.change
         _state.update {
             it.copy(
                 settings = new, locked = if (identityChanged) null else it.locked,
@@ -124,7 +125,10 @@ class EditorSession(private val app: Application) {
         }
     }
 
-    fun anotherFace() = change { it.copy(seed = Random.nextLong(1, 1_000_000)) }
+    fun anotherFace() = change { it.copy(seed = Random.nextLong(1, 1_000_000), look = null) }
+
+    /** Back to the look the owner picked, keeping the realism sliders. */
+    fun pickedLook() = change { AnonymizeSettings.pickedLook().copy(realism = it.realism) }
 
     fun unlock() = _state.update { it.copy(locked = null, canSave = false, stale = it.after != null) }
 

@@ -25,6 +25,7 @@ class PresetEditorViewModel(app: Application, handle: SavedStateHandle) : Androi
     fun pickPhoto(uri: Uri) = session.pickPhoto(uri)
     fun change(next: (AnonymizeSettings) -> AnonymizeSettings) = session.change(next)
     fun anotherFace() = session.anotherFace()
+    fun pickedLook() = session.pickedLook()
     fun unlock() = session.unlock()
     fun start() = session.start()
     fun stop() = session.stop()

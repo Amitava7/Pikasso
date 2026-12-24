@@ -106,6 +106,21 @@ class PresetCodecTest {
     }
 
     @Test
+    fun pickedLookIsPinnedAndSurvivesSaving() {
+        val look = AnonymizeSettings.pickedLook()
+        assertTrue(look.ownLook)
+        assertEquals(look, PresetCodec.decode(PresetCodec.encode(preset().copy(settings = look))).settings)
+        // The pinned people must exist and be men, or every photo would silently get another face.
+        val bank = com.pikasso.core.identity.DonorBank.bundled()!!
+        for (id in listOf(look.look!!.first, look.look!!.second)) {
+            assertEquals(id, bank.donors[id].id)
+            assertTrue(bank.donors[id].male)
+        }
+        assertTrue(!AnonymizeSettings().ownLook)
+        assertTrue(!look.copy(faces = FaceSelection.ALL).ownLook, "other people never get the owner's pick unchecked")
+    }
+
+    @Test
     fun changeLevelsLoosenTheThresholds() {
         val base = PipelineConfig()
         assertEquals(base, base.forLevel(ChangeLevel.STRONG))

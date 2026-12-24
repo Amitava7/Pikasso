@@ -31,7 +31,12 @@ class FaceLayer(
     val order: Float,
     /** For [LayerKind.BLURRED]: Gaussian sigma in work-space pixels, applied to the photo as painted. */
     val blurSigma: Float = 0f,
+    /** The original's skin detail to add at the photo's own resolution, when it is finer than the work space. */
+    val texture: Texture? = null,
 ) {
+    /** [original] is the photo in the layer's work space, [weights] where it shows bare skin. */
+    class Texture(val original: FloatImage, val weights: FloatImage, val config: SkinTexture.Config)
+
     /** Photo rectangle the layer can touch. */
     fun bounds(imageW: Int, imageH: Int): IntRect {
         var minX = Int.MAX_VALUE; var minY = Int.MAX_VALUE; var maxX = Int.MIN_VALUE; var maxY = Int.MIN_VALUE
@@ -191,6 +196,12 @@ object Compositor {
         val coreCount = core.data.count { it > 0f }
         if (coreCount > 64) {
             if (layer.kind == LayerKind.RENDERED) matchSoftness(face, orig, core)
+            layer.texture?.takeIf { workPerImage < 1.0 }?.let { t ->
+                val toRegion = layer.space.toWork.after(Affine.translate(rect.x.toDouble(), rect.y.toDouble())).inverse()
+                val coarse = ImageOps.warpAffine(t.original, toRegion, rect.width, rect.height, Border.REPLICATE, 0f, Interp.BICUBIC)
+                val w = ImageOps.warpAffine(t.weights, toRegion, rect.width, rect.height, Border.CONSTANT, 0f)
+                SkinTexture.addFinest(face, orig, coarse, w, t.config)
+            }
             if (grain > 0f) addGrain(face, orig, core, grain, layer.seed)
         }
         val p = face.plane

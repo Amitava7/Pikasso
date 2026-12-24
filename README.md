@@ -129,11 +129,25 @@ never share a donor.
 
 | Level | Default θ | Aims below | Blurs above | Meant for |
 |---|---|---|---|---|
-| Light | 40° | 0.68 | 0.80 | "Me, but a little different": same age, skin, beard and look, different eyes, brows, nose and mouth. Face-recognition software usually still matches. |
+| Light | 54° | 0.68 | 0.80 | "Me, but a little different": same age, skin, beard and look, different eyes, brows, nose and mouth. Face-recognition software usually still matches. |
 | Medium | 65° | 0.38 | 0.45 | A different person to most people; software may still match. |
 | Strong | 80° | 0.25 | 0.30 | Not matched by face-recognition software (the default). |
 
 Light always keeps the person's own beard and never draws a new one.
+
+**The chosen face.** New presets start from one pinned look (`AnonymizeSettings.pickedLook`):
+Light, "Only my face", and a fixed blend of two people from the donor bank. With
+Light and "Only my face" there is no search: the pinned face is rendered once
+and used, the same in every photo, and never replaced by another candidate or
+blurred. Its similarity score is still measured and shown. "Try another face"
+leaves the pinned look; "Back to your chosen face" returns to it.
+
+**Skin texture.** Swapping and restoring smooth skin. `SkinTexture` splits the
+original into a smooth part and a detail part and lays only the detail (pores,
+marks, fine lines) over the new face, at the photo's full resolution. Coarser
+detail is skipped along shape edges, so the original nose does not ghost
+through. Strong keeps only pore-sized detail, because marks and moles can
+identify someone. "Skin texture" under Realism sets the amount.
 
 **Only my face.** With "Only my face", the preset remembers the largest face in
 the setup photo (its ArcFace embedding, stored in the preset). In a batch, only
@@ -248,7 +262,7 @@ included.
    * Which faces: only my face (the largest face in the setup photo, matched
      in every batch photo), all, or the largest only.
    * Under "Realism": restorer, restore strength, fidelity, skin-tone match,
-     mask size, edge softness and grain.
+     mask size, edge softness, skin texture and grain.
 
    The before/after slider re-renders when you release a control. Each face
    shows its similarity score and what it kept (gender, beard, glasses). "Save preset" stores the settings, the locked

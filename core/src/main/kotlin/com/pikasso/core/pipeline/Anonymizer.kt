@@ -6,6 +6,7 @@ import com.pikasso.core.composite.FaceLayer
 import com.pikasso.core.composite.FaceMask
 import com.pikasso.core.composite.FaceMasker
 import com.pikasso.core.composite.LayerKind
+import com.pikasso.core.composite.SkinTexture
 import com.pikasso.core.composite.MaskConfig
 import com.pikasso.core.detect.DetectOptions
 import com.pikasso.core.detect.FaceDetector
@@ -92,6 +93,9 @@ data class PipelineConfig(
      * from painting stubble shadows of its own around it.
      */
     val beardedDonors: Boolean = false,
+    /** Coarsest original skin detail laid over the new face (pixels at 512) and its largest log ratio. */
+    val textureSigma: Float = 3f,
+    val textureLimit: Float = 0.12f,
 )
 
 /**
@@ -101,8 +105,11 @@ data class PipelineConfig(
  */
 fun PipelineConfig.forLevel(level: ChangeLevel): PipelineConfig = when (level) {
     ChangeLevel.STRONG -> this
-    ChangeLevel.MEDIUM -> copy(targetSimilarity = 0.38f, passThreshold = 0.45f)
-    ChangeLevel.LIGHT -> copy(targetSimilarity = 0.68f, passThreshold = 0.80f, drawnBeardFallback = false, beardToleranceRestored = 1.0f)
+    ChangeLevel.MEDIUM -> copy(targetSimilarity = 0.38f, passThreshold = 0.45f, textureSigma = 5f, textureLimit = 0.2f)
+    ChangeLevel.LIGHT -> copy(
+        targetSimilarity = 0.68f, passThreshold = 0.80f, drawnBeardFallback = false, beardToleranceRestored = 1.0f,
+        textureSigma = 8f, textureLimit = 0.25f,
+    )
 }
 
 /** Progress callback: stage name and 0..1 overall progress. */
@@ -333,7 +340,10 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             Diagnostics.log { "face ${face.index}: replacing (${n + 1} of ${selected.size})" }
             val t0 = System.nanoTime()
             val fixed = lockedTarget
-            val ev = if (settings.identityMode == IdentityMode.SAME_FAKE && fixed != null) {
+            val picked = if (settings.ownLook) fixed ?: pickedTarget(face, settings) else null
+            val ev = if (picked != null) {
+                ownLookPlan(photo, face, picked, settings)
+            } else if (settings.identityMode == IdentityMode.SAME_FAKE && fixed != null) {
                 lockedPlan(photo, face, fixed, settings, cancel, used)
             } else {
                 choosePlan(photo, face, settings, cancel, used)
@@ -373,6 +383,8 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             reporter = null
             chosen[face.index] = ev
             val reason = when {
+                // The owner chose this face: it is shown with its score, never blurred.
+                ev.approved -> null
                 ev.layer == null || !ev.genderOk -> BlurReason.GENDER
                 check.similarity >= cfg.passThreshold -> BlurReason.RESEMBLES_ORIGINAL
                 else -> null
@@ -396,7 +408,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         progress?.onProgress("Final check", 0.95f)
         for (face in selected) {
             val o = outcomes.getValue(face.index)
-            if (o.blurred) continue
+            if (o.blurred || chosen.getValue(face.index).approved) continue
             val check = models.verifier.verify(output, face)
             if (check.similarity >= cfg.passThreshold) {
                 layers[face.index] = blurLayer(photo, face, settings)
@@ -473,6 +485,8 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         var tries: Int = 1,
         /** The last round the search that chose this candidate went through. */
         var searched: Int = plan.round,
+        /** The owner's own pick, used whatever the checks say. */
+        val approved: Boolean = false,
     ) {
         val keepsTraits get() = layer != null && genderOk && ageOk && beardOk && skinOk
 
@@ -593,6 +607,25 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
         return choosePlan(photo, face, settings, cancel, used).also { it.tries += tries }
     }
 
+    /** The identity [AnonymizeSettings.look] stands for on [face], or null when none is picked. */
+    private fun pickedTarget(face: FaceAnalysis, settings: AnonymizeSettings): FloatArray? {
+        val look = settings.look ?: return null
+        val a = models.donors?.donors?.getOrNull(look.first)?.embedding ?: return null
+        val b = models.donors.donors.getOrNull(look.second)?.embedding ?: return null
+        val blend = Embeddings.normalised(FloatArray(a.size) { look.weight * a[it] + (1f - look.weight) * b[it] })
+        return IdentityMixer.rotateAway(face.embedding, blend, settings.difference)
+    }
+
+    /**
+     * The owner's own face with the look they picked: rendered once and used.
+     * No search and no substitutes, so every photo gets the same face.
+     */
+    private fun ownLookPlan(photo: PreparedPhoto, face: FaceAnalysis, target: FloatArray, settings: AnonymizeSettings): Evaluated {
+        val plan = FacePlan(face, target, -1, IdentityMixer.angleDeg(target, face.embedding), locked = true, seed = settings.seed)
+        reporter?.step("drawing your chosen face", 0.1f)
+        return evaluate(photo, plan, settings, info(photo, face).traits, approved = true).also { it.searched = cfg.maxEscalations }
+    }
+
     /**
      * The fake person for "same fake person in every photo", made from the
      * main face: its new identity is chosen as usual, rendered, and then
@@ -602,7 +635,10 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
      * photo and at every angle. It is kept well away from the setup face.
      */
     private fun bootstrapIdentity(photo: PreparedPhoto, face: FaceAnalysis, settings: AnonymizeSettings, cancel: () -> Boolean): FloatArray {
+        if (settings.ownLook) pickedTarget(face, settings)?.let { return it }
         val ev = choosePlan(photo, face, settings, cancel, emptySet())
+        // A light change is meant to stay close: pushing it away would make it someone else.
+        if (settings.change == ChangeLevel.LIGHT) return ev.plan.target
         val layer = ev.layer ?: return ev.plan.target
         val scratch = OverlayImage(photo.image)
         Compositor.paint(photo.image, scratch, listOf(layer), settings.realism.grain)
@@ -617,13 +653,13 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
      * output already reads as the wrong gender is rejected before the
      * (expensive) restore.
      */
-    private fun evaluate(photo: PreparedPhoto, plan: FacePlan, settings: AnonymizeSettings, traits: Traits): Evaluated {
+    private fun evaluate(photo: PreparedPhoto, plan: FacePlan, settings: AnonymizeSettings, traits: Traits, approved: Boolean = false): Evaluated {
         val face = plan.face
         val t0 = System.nanoTime()
         reporter?.sub("drawing the new face")
         val rendered = render(photo, plan, plan.round, traits)
         val tRender = (System.nanoTime() - t0) / 1_000_000
-        if (models.attributes != null && rendered.needsRestore) {
+        if (!approved && models.attributes != null && rendered.needsRestore) {
             val raw = buildLayer(photo, plan, settings, plan.round, traits, restore = false).first
             val quick = attributesOf(photo.image, face, raw)
             if (clearlyWrongGender(quick, traits)) {
@@ -673,7 +709,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             plan, layer, attrs, similarity, change,
             genderOk = genderOk(attrs, traits), ageOk = ageOk,
             beardOk = drawnBeardOk && (change == null || change <= if (beardRestored || !plan.ownBeard) cfg.beardToleranceRestored else FacialHair.TOLERANCE),
-            beardRestored = beardRestored, skinOk = skinOk,
+            beardRestored = beardRestored, skinOk = skinOk, approved = approved,
         )
     }
 
@@ -748,7 +784,15 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             FloatImage(mask.skin.width, mask.skin.height, 1, FloatArray(mask.skin.plane) { mask.skin.data[it] * (1f - ns.data[it]) })
         } ?: mask.skin
         val coloured = Compositor.colourMatch(restored, original, skinMask, r.skinToneMatch)
-        return FaceLayer(rendered.space, coloured, alpha, LayerKind.RENDERED, layerSeed(plan, face), face.box.area) to (beard != null)
+        // Real skin over the swap's smooth one. Not for renderers that move features about (profiles).
+        val texture = if (restore && r.skinTexture > 0f && !rendered.ownsMask && mask.labels != null) {
+            FaceLayer.Texture(
+                original, SkinTexture.weights(skinMask, null),
+                SkinTexture.Config(r.skinTexture, cfg.textureSigma, cfg.textureLimit),
+            )
+        } else null
+        val finished = texture?.let { SkinTexture.transfer(coloured, original, it.weights, it.config) } ?: coloured
+        return FaceLayer(rendered.space, finished, alpha, LayerKind.RENDERED, layerSeed(plan, face), face.box.area, texture = texture) to (beard != null)
     }
 
     private fun blurLayer(photo: PreparedPhoto, face: FaceAnalysis, settings: AnonymizeSettings): FaceLayer {

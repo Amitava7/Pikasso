@@ -29,7 +29,7 @@ enum class FaceSelection {
  * it (similarity below 0.25, blurred at 0.30). MEDIUM: below 0.38 (blurred at
  * 0.45). LIGHT: a small, natural change (same look, different features; the
  * person's own beard is always kept), which face recognition will usually
- * still match; blurred only when it barely changed (0.78).
+ * still match; blurred only when it barely changed (0.80).
  */
 @Serializable
 enum class ChangeLevel { LIGHT, MEDIUM, STRONG }
@@ -48,12 +48,18 @@ data class RealismSettings(
     val maskSize: Float = 0f,
     /** 0..1 feathering of the mask edge. */
     val edgeSoftness: Float = 0.5f,
+    /** 0..1 how much of the original's real skin detail (pores, marks, fine lines) to lay over the new face. */
+    val skinTexture: Float = 1f,
     /** 0..1 how much of the photo's own noise to add back. */
     val grain: Float = 1f,
 ) {
     fun maskConfig(extraGrow: Float = 0f) =
         MaskConfig(size = (maskSize + extraGrow).coerceIn(-1f, 1f), softness = edgeSoftness)
 }
+
+/** A blend of two people in the donor bank (by number): [weight] of [first], the rest of [second]. */
+@Serializable
+data class Look(val first: Int, val second: Int, val weight: Float)
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -72,8 +78,29 @@ data class AnonymizeSettings(
     val faces: FaceSelection = FaceSelection.ALL,
     val change: ChangeLevel = ChangeLevel.STRONG,
     val realism: RealismSettings = RealismSettings(),
+    /**
+     * One particular synthetic person to turn toward, instead of searching. Used with [ChangeLevel.LIGHT] and
+     * [FaceSelection.MINE], where the owner picked the face they want.
+     */
+    val look: Look? = null,
 ) {
     init {
         require(difference in 0f..90f) { "difference must be 0..90 degrees" }
+    }
+
+    /** Light changes to the owner's own face: whoever they picked is used as is, never swapped for someone else. */
+    val ownLook: Boolean get() = change == ChangeLevel.LIGHT && faces == FaceSelection.MINE
+
+    companion object {
+        /** The look the app starts with: this person at this angle, the same in every photo. */
+        val PICKED_LOOK = Look(80, 75, 0.35117438f)
+        const val PICKED_ANGLE = 54f
+
+        fun pickedLook() = AnonymizeSettings(
+            difference = PICKED_ANGLE, identityMode = IdentityMode.SAME_FAKE, faces = FaceSelection.MINE,
+            change = ChangeLevel.LIGHT, look = PICKED_LOOK,
+            // The outline stays the owner's own, so the new face's edge never shows beside it.
+            realism = RealismSettings(maskSize = -0.6f, edgeSoftness = 0.8f),
+        )
     }
 }

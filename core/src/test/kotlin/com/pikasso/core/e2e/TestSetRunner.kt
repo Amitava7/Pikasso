@@ -2,6 +2,7 @@ package com.pikasso.core.e2e
 
 import com.pikasso.core.identity.Embeddings
 import com.pikasso.core.image.IntArrayImage
+import com.pikasso.core.image.writeRegion
 import com.pikasso.core.ml.CpuSessionFactory
 import com.pikasso.core.ml.DirectoryModelLocator
 import com.pikasso.core.ml.ModelRegistry
@@ -100,10 +101,13 @@ object TestSetRunner {
         val rows = ArrayList<FaceRow>()
         // -Dpikasso.difference=70 tries another "How different" angle.
         // -Dpikasso.change=LIGHT tries another change level.
-        val settings = AnonymizeSettings(
+        // -Dpikasso.picked=true runs the app's starting look; -Dpikasso.texture=0 turns skin texture off.
+        val picked = System.getProperty("pikasso.picked").toBoolean()
+        val base = if (picked) AnonymizeSettings.pickedLook() else AnonymizeSettings(
             difference = System.getProperty("pikasso.difference")?.toFloatOrNull() ?: 80f,
             change = System.getProperty("pikasso.change")?.let { com.pikasso.core.pipeline.ChangeLevel.valueOf(it) } ?: com.pikasso.core.pipeline.ChangeLevel.STRONG,
         )
+        val settings = base.copy(realism = base.realism.copy(skinTexture = System.getProperty("pikasso.texture")?.toFloatOrNull() ?: base.realism.skinTexture))
         // Comma-separated categories or file-name fragments; empty runs everything.
         val filters = only.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val entries = manifest.images.filter { e -> filters.isEmpty() || filters.any { e.file.contains(it) || e.category == it } }
@@ -116,7 +120,23 @@ object TestSetRunner {
             val started = System.currentTimeMillis()
             val photo = anonymizer.prepare(img)
             val output = IntArrayImage.copyOf(img)
-            val result = anonymizer.anonymize(photo, output, settings)
+            // -Dpikasso.preset=file.json runs a saved preset; -Dpikasso.save=file.json writes one from this photo.
+            val preset = System.getProperty("pikasso.preset")?.let { com.pikasso.core.pipeline.PresetCodec.decodeAll(File(it).readText()).first() }
+            val result = anonymizer.anonymize(photo, output, preset?.settings ?: settings, preset?.lockedEmbedding, owner = preset?.ownerEmbedding)
+            System.getProperty("pikasso.save")?.let { path ->
+                val main = photo.faces.maxBy { it.box.area }
+                val thumb = java.io.ByteArrayOutputStream()
+                javax.imageio.ImageIO.write(DesktopImages.toBuffered(IntArrayImage(256, 256).also { t -> t.writeRegion(Anonymizer.faceThumbnail(output, main), 0, 0) }), "png", thumb)
+                File(path).writeText(
+                    com.pikasso.core.pipeline.PresetCodec.encode(
+                        com.pikasso.core.pipeline.Preset(
+                            id = "my-face", name = "My face", createdAt = System.currentTimeMillis(), settings = settings,
+                            lockedEmbedding = result.lockedTarget, thumbnailPng = java.util.Base64.getEncoder().encodeToString(thumb.toByteArray()),
+                            ownerEmbedding = main.embedding,
+                        ),
+                    ),
+                )
+            }
             val ms = System.currentTimeMillis() - started
             val base = f.nameWithoutExtension
             DesktopImages.writeJpeg(DesktopImages.toBuffered(output), File(out, "${base}_anon.jpg"))
