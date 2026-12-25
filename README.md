@@ -142,12 +142,17 @@ and used, the same in every photo, and never replaced by another candidate or
 blurred. Its similarity score is still measured and shown. "Try another face"
 leaves the pinned look; "Back to your chosen face" returns to it.
 
-**Skin texture.** Swapping and restoring smooth skin. `SkinTexture` splits the
-original into a smooth part and a detail part and lays only the detail (pores,
-marks, fine lines) over the new face, at the photo's full resolution. Coarser
-detail is skipped along shape edges, so the original nose does not ghost
-through. Strong keeps only pore-sized detail, because marks and moles can
-identify someone. "Skin texture" under Realism sets the amount.
+**Fine detail.** CodeFormer settles who the new face is but leaves brows,
+nostrils and lips smooth. Once a face is chosen, GPEN-BFR-1024 goes over it and
+redraws brow hairs, lashes, nostril edges and lip creases at twice the size.
+Only its detail is used, so the tone stays matched to the photo.
+
+**Skin texture.** Swapping and restoring smooth skin. `SkinTexture` grows
+ordinary skin over the new face at the photo's full resolution: pores and fine
+relief shaded by the photo's light, uneven pigment, and lip creases, sized in
+millimetres. Nothing is copied from the original skin, so marks and moles do
+not carry over; only its amount of detail is measured, so the new skin is as
+sharp or soft as the photo. Both have a slider under Realism.
 
 **Only my face.** With "Only my face", the preset remembers the largest face in
 the setup photo (its ArcFace embedding, stored in the preset). In a batch, only
@@ -211,6 +216,7 @@ in `ModelCatalog.kt`, and every download is SHA-256 checked.
 | inswapper_128.onnx | face swapper | 555 MB | InsightFace inswapper_128, FaceFusion mirror on Hugging Face | **non-commercial research only** |
 | codeformer.onnx | restorer (default) | 377 MB | CodeFormer, FaceFusion ONNX | **S-Lab License 1.0, non-commercial** |
 | gfpgan_1.4.onnx | restorer (optional) | 340 MB | GFPGAN 1.4, FaceFusion ONNX | Apache-2.0 |
+| gpen_bfr_1024.onnx | fine detail | 285 MB | GPEN-BFR-1024, FaceFusion ONNX | **non-commercial** |
 | gpen_bfr_512.onnx | restorer (optional) | 284 MB | GPEN-BFR-512, FaceFusion ONNX | **non-commercial** |
 | bisenet_resnet_34.onnx | face parsing | 94 MB | face-parsing.PyTorch, FaceFusion ONNX | MIT code; CelebAMask-HQ data is non-commercial |
 | xseg_1.onnx | occlusion mask | 70 MB | FaceFusion | weights unlicensed; XSeg from DeepFaceLab (GPL-3.0) |
@@ -251,7 +257,7 @@ included.
 
 ## Using the app
 
-1. **First run: models.** Download everything (about 2 GB, of which 1.4 GB is
+1. **First run: models.** Download everything (about 2.3 GB, of which 1.7 GB is
    required; with progress, pause and resume, Wi-Fi recommended), or load from a folder holding the
    files above (or `buffalo_l.zip`).
 2. **Set up a preset.** Pick one photo, then adjust:
@@ -262,7 +268,7 @@ included.
    * Which faces: only my face (the largest face in the setup photo, matched
      in every batch photo), all, or the largest only.
    * Under "Realism": restorer, restore strength, fidelity, skin-tone match,
-     mask size, edge softness, skin texture and grain.
+     mask size, edge softness, skin texture, fine detail and grain.
 
    The before/after slider re-renders when you release a control. Each face
    shows its similarity score and what it kept (gender, beard, glasses). "Save preset" stores the settings, the locked

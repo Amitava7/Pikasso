@@ -142,6 +142,9 @@ class FaceMask(
  */
 class FaceMasker(private val parser: FaceParser?, private val occluder: Occluder?) {
 
+    /** Face-part labels of any work-space image, or null without a parser. */
+    fun parse(face: FloatImage): ByteArray? = parser?.parse(face)
+
     /**
      * [eyes] are the two eye centres in work-space pixels (x0, y0, x1, y1);
      * aligned work spaces default to the FFHQ template's. They keep the

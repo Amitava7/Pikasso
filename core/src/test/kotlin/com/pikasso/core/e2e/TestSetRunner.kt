@@ -122,7 +122,20 @@ object TestSetRunner {
             val output = IntArrayImage.copyOf(img)
             // -Dpikasso.preset=file.json runs a saved preset; -Dpikasso.save=file.json writes one from this photo.
             val preset = System.getProperty("pikasso.preset")?.let { com.pikasso.core.pipeline.PresetCodec.decodeAll(File(it).readText()).first() }
-            val result = anonymizer.anonymize(photo, output, preset?.settings ?: settings, preset?.lockedEmbedding, owner = preset?.ownerEmbedding)
+            // -Dpikasso.restorer=GPEN -Dpikasso.strength=1 -Dpikasso.fidelity=0.5 try other restoring.
+            val used = (preset?.settings ?: settings).let { u ->
+                val r = u.realism
+                u.copy(
+                    realism = r.copy(
+                        restorer = System.getProperty("pikasso.restorer")?.let { com.pikasso.core.restore.RestorerKind.valueOf(it) } ?: r.restorer,
+                        restoreStrength = System.getProperty("pikasso.strength")?.toFloatOrNull() ?: r.restoreStrength,
+                        fineDetail = System.getProperty("pikasso.fine")?.toFloatOrNull() ?: r.fineDetail,
+                        fidelity = System.getProperty("pikasso.fidelity")?.toFloatOrNull() ?: r.fidelity,
+                        skinTexture = System.getProperty("pikasso.texture")?.toFloatOrNull() ?: r.skinTexture,
+                    ),
+                )
+            }
+            val result = anonymizer.anonymize(photo, output, used, preset?.lockedEmbedding, owner = preset?.ownerEmbedding)
             System.getProperty("pikasso.save")?.let { path ->
                 val main = photo.faces.maxBy { it.box.area }
                 val thumb = java.io.ByteArrayOutputStream()

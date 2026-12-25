@@ -31,11 +31,13 @@ class FaceLayer(
     val order: Float,
     /** For [LayerKind.BLURRED]: Gaussian sigma in work-space pixels, applied to the photo as painted. */
     val blurSigma: Float = 0f,
-    /** The original's skin detail to add at the photo's own resolution, when it is finer than the work space. */
+    /** Skin to grow over the smooth new face at the photo's own resolution. */
     val texture: Texture? = null,
 ) {
-    /** [original] is the photo in the layer's work space, [weights] where it shows bare skin. */
-    class Texture(val original: FloatImage, val weights: FloatImage, val config: SkinTexture.Config)
+    /** The regions are found on first use, so candidates that are never painted cost nothing. */
+    class Texture(val strength: Float, val seed: Long, regions: () -> SkinTexture.Regions?) {
+        val regions by lazy(regions)
+    }
 
     /** Photo rectangle the layer can touch. */
     fun bounds(imageW: Int, imageH: Int): IntRect {
@@ -196,11 +198,14 @@ object Compositor {
         val coreCount = core.data.count { it > 0f }
         if (coreCount > 64) {
             if (layer.kind == LayerKind.RENDERED) matchSoftness(face, orig, core)
-            layer.texture?.takeIf { workPerImage < 1.0 }?.let { t ->
-                val toRegion = layer.space.toWork.after(Affine.translate(rect.x.toDouble(), rect.y.toDouble())).inverse()
-                val coarse = ImageOps.warpAffine(t.original, toRegion, rect.width, rect.height, Border.REPLICATE, 0f, Interp.BICUBIC)
-                val w = ImageOps.warpAffine(t.weights, toRegion, rect.width, rect.height, Border.CONSTANT, 0f)
-                SkinTexture.addFinest(face, orig, coarse, w, t.config)
+            val texture = layer.texture
+            val regions = texture?.regions
+            if (regions != null) {
+                val toLayer = layer.space.toWork.after(Affine.translate(rect.x.toDouble(), rect.y.toDouble()))
+                val toRegion = toLayer.inverse()
+                val skin = ImageOps.warpAffine(regions.skin, toRegion, rect.width, rect.height, Border.CONSTANT, 0f)
+                val lips = ImageOps.warpAffine(regions.lips, toRegion, rect.width, rect.height, Border.CONSTANT, 0f)
+                SkinTexture.grow(face, orig, skin, lips, toLayer, layer.space.size, texture.strength, texture.seed)
             }
             if (grain > 0f) addGrain(face, orig, core, grain, layer.seed)
         }
@@ -244,6 +249,7 @@ object Compositor {
             if (d < bestDiff) { best = b; bestDiff = d }
             if (e < target) break
         }
+        com.pikasso.core.Diagnostics.log { "softened the new face to match the photo (detail %.2f, photo %.2f)".format(current, target) }
         if (best !== face) System.arraycopy(best.data, 0, face.data, 0, face.data.size)
     }
 

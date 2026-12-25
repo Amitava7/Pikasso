@@ -272,7 +272,10 @@ fun PresetEditorScreen(vm: PresetEditorViewModel, onBack: (() -> Unit)?, onSaved
                     onCommit = { v -> vm.change { it.copy(realism = it.realism.copy(edgeSoftness = v)) } })
                 SliderRow("Skin texture", realism.skinTexture, 0f..1f, ::pct,
                     onCommit = { v -> vm.change { it.copy(realism = it.realism.copy(skinTexture = v)) } },
-                    help = "Lays the photo's real pores and marks over the new face. Lower is smoother.")
+                    help = "Natural pores, relief and lip creases on the new face. They are made up, not copied from the photo. Lower is smoother.")
+                SliderRow("Fine detail", realism.fineDetail, 0f..1f, ::pct,
+                    onCommit = { v -> vm.change { it.copy(realism = it.realism.copy(fineDetail = v)) } },
+                    help = "Redraws brow hairs, lashes, nostril edges and lips so they stay sharp.")
                 SliderRow("Grain", realism.grain, 0f..1f, ::pct,
                     onCommit = { v -> vm.change { it.copy(realism = it.realism.copy(grain = v)) } },
                     help = "Matches the photo's sensor noise so the new face does not look pasted on.")

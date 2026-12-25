@@ -66,13 +66,17 @@ object PipelineFactory {
         ).forEach { (kind, spec) ->
             if (registry.has(spec)) restorers[kind] = LazyRestorer(kind) { OnnxFaceRestorer(env, registry.session(spec), kind) }
         }
+        // The 1024 model keeps large photos sharp; without it the 512 one does, when installed.
+        val detailer = if (registry.has(ModelCatalog.GPEN_1024)) {
+            LazyRestorer(RestorerKind.GPEN) { OnnxFaceRestorer(env, registry.session(ModelCatalog.GPEN_1024), RestorerKind.GPEN) }
+        } else restorers[RestorerKind.GPEN]
         val parser = if (registry.has(ModelCatalog.BISENET)) BiSeNetParser(env, registry.session(ModelCatalog.BISENET)) else null
         val occluder = if (registry.has(ModelCatalog.XSEG)) XSegOccluder(env, registry.session(ModelCatalog.XSEG)) else null
         val masker = FaceMasker(parser, occluder)
         val profile = profileRenderer ?: diffusionRenderer(registry, masker, diffusion)
         val renderers = RendererRouter(listOfNotNull(inswapper, profile))
         val verifier = ArcFaceVerifier(scrfd, embedder)
-        return PipelineModels(detector, pose, embedder, attributes, renderers, restorers, masker, verifier, donors)
+        return PipelineModels(detector, pose, embedder, attributes, renderers, restorers, masker, verifier, donors, detailer)
     }
 
     /** Read once per process: 150 small vectors. */
@@ -100,5 +104,6 @@ object PipelineFactory {
     private class LazyRestorer(override val kind: RestorerKind, make: () -> FaceRestorer) : FaceRestorer {
         private val inner by lazy(make)
         override fun restore(face: com.pikasso.core.image.FloatImage, fidelity: Float) = inner.restore(face, fidelity)
+        override fun restoreLarge(face: com.pikasso.core.image.FloatImage, fidelity: Float) = inner.restoreLarge(face, fidelity)
     }
 }

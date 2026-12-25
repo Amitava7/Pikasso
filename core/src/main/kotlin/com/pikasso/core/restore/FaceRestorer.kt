@@ -15,6 +15,9 @@ interface FaceRestorer {
     val kind: RestorerKind
     /** [fidelity] 0..1: higher keeps closer to the input (only CodeFormer uses it). */
     fun restore(face: FloatImage, fidelity: Float): FloatImage
+
+    /** Like [restore], but at the model's own size, which may be larger than [face]. */
+    fun restoreLarge(face: FloatImage, fidelity: Float): FloatImage = restore(face, fidelity)
 }
 
 /**
@@ -33,13 +36,17 @@ class OnnxFaceRestorer(
     private val size = Onnx.inputShape(session, inputName).let { s -> s[s.size - 1].toInt().takeIf { it > 0 } ?: 512 }
 
     override fun restore(face: FloatImage, fidelity: Float): FloatImage {
+        val img = restoreLarge(face, fidelity)
+        return if (size != face.width || size != face.height) ImageOps.resize(img, face.width, face.height) else img
+    }
+
+    override fun restoreLarge(face: FloatImage, fidelity: Float): FloatImage {
         val src = if (face.width != size || face.height != size) ImageOps.resize(face, size, size) else face
         val blob = FloatArray(src.data.size) { (src.data[it] / 255f - 0.5f) / 0.5f }
         val inputs = LinkedHashMap<String, ai.onnxruntime.OnnxTensor>()
         inputs[inputName] = Onnx.tensor(env, blob, 1, 3, size.toLong(), size.toLong())
         if (hasWeight) inputs["weight"] = Onnx.scalar(env, session, "weight", fidelity.toDouble().coerceIn(0.0, 1.0))
         val out = Onnx.run(session, inputs, setOf(outputName)).getValue(outputName)
-        val img = FloatImage(size, size, 3, FloatArray(out.size) { ((out[it].coerceIn(-1f, 1f) + 1f) / 2f) * 255f })
-        return if (size != face.width || size != face.height) ImageOps.resize(img, face.width, face.height) else img
+        return FloatImage(size, size, 3, FloatArray(out.size) { ((out[it].coerceIn(-1f, 1f) + 1f) / 2f) * 255f })
     }
 }

@@ -117,6 +117,16 @@ object ModelCatalog {
         required = false, description = "Alternative detail restorer",
     )
 
+    /** Second pass over the restored face: brow hairs, lashes, nostril edges and lip creases, at twice the size. */
+    val GPEN_1024 = ModelSpec(
+        id = "gpen_bfr_1024", fileName = "gpen_bfr_1024.onnx", role = ModelRole.RESTORER,
+        source = ModelSource.Url("$FACEFUSION/models-3.0.0/resolve/main/gpen_bfr_1024.onnx"),
+        sizeBytes = 285_203_703L, sha256 = "bcd31aa52110a2005efc96abbab4546d57e42482648f08715b552423d96b381b",
+        licence = "GPEN: non-commercial use only (Alibaba DAMO academic licence)",
+        origin = "GPEN-BFR-1024 (yangxy), ONNX export by FaceFusion",
+        required = true, description = "Fine detail: brows, lashes, nostrils and lips",
+    )
+
     val BISENET = ModelSpec(
         id = "bisenet_resnet_34", fileName = "bisenet_resnet_34.onnx", role = ModelRole.PARSER,
         source = ModelSource.Url("$FACEFUSION/models-3.0.0/resolve/main/bisenet_resnet_34.onnx"),
@@ -179,7 +189,7 @@ object ModelCatalog {
     )
 
     val ALL: List<ModelSpec> = listOf(
-        SCRFD, ARCFACE, GENDER_AGE, LANDMARK_3D, INSWAPPER, CODEFORMER, GFPGAN, GPEN, BISENET, XSEG,
+        SCRFD, ARCFACE, GENDER_AGE, LANDMARK_3D, INSWAPPER, CODEFORMER, GFPGAN, GPEN, GPEN_1024, BISENET, XSEG,
         FACE_LANDMARKER, PROFILE_UNET, PROFILE_VAE_ENCODER, PROFILE_VAE_DECODER, PROFILE_FACEID_PROJ, PROFILE_PROMPTS,
     )
 

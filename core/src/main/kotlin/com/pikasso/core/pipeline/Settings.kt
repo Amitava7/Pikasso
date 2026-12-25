@@ -42,13 +42,18 @@ data class RealismSettings(
     val restoreStrength: Float = 0.8f,
     /** 0..1 CodeFormer fidelity: higher stays closer to the render. */
     val fidelity: Float = 0.7f,
+    /**
+     * 0..1 second pass that redraws brow hairs, lashes, nostril edges and lip
+     * creases, which the first restorer leaves smooth. Needs GPEN installed.
+     */
+    val fineDetail: Float = 1f,
     /** 0..1 pull of the new face's colour toward the original skin. */
     val skinToneMatch: Float = 0.8f,
     /** -1..1 shrink or grow the pasted area. */
     val maskSize: Float = 0f,
     /** 0..1 feathering of the mask edge. */
     val edgeSoftness: Float = 0.5f,
-    /** 0..1 how much of the original's real skin detail (pores, marks, fine lines) to lay over the new face. */
+    /** 0..1 how much skin (pores, fine relief, uneven tone, lip creases) to grow over the smooth new face. */
     val skinTexture: Float = 1f,
     /** 0..1 how much of the photo's own noise to add back. */
     val grain: Float = 1f,

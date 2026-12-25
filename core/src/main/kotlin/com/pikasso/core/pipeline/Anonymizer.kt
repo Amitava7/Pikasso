@@ -60,6 +60,8 @@ class PipelineModels(
     val verifier: IdentityVerifier,
     /** Synthetic people new identities are rotated toward; without them, seeded random directions. */
     val donors: DonorBank? = null,
+    /** Redraws fine detail on a chosen, already restored face; may work larger than the work space. */
+    val detailer: FaceRestorer? = null,
 )
 
 data class PipelineConfig(
@@ -93,9 +95,6 @@ data class PipelineConfig(
      * from painting stubble shadows of its own around it.
      */
     val beardedDonors: Boolean = false,
-    /** Coarsest original skin detail laid over the new face (pixels at 512) and its largest log ratio. */
-    val textureSigma: Float = 3f,
-    val textureLimit: Float = 0.12f,
 )
 
 /**
@@ -105,10 +104,9 @@ data class PipelineConfig(
  */
 fun PipelineConfig.forLevel(level: ChangeLevel): PipelineConfig = when (level) {
     ChangeLevel.STRONG -> this
-    ChangeLevel.MEDIUM -> copy(targetSimilarity = 0.38f, passThreshold = 0.45f, textureSigma = 5f, textureLimit = 0.2f)
+    ChangeLevel.MEDIUM -> copy(targetSimilarity = 0.38f, passThreshold = 0.45f)
     ChangeLevel.LIGHT -> copy(
         targetSimilarity = 0.68f, passThreshold = 0.80f, drawnBeardFallback = false, beardToleranceRestored = 1.0f,
-        textureSigma = 8f, textureLimit = 0.25f,
     )
 }
 
@@ -350,7 +348,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             }
             used += ev.plan.donors
             chosen[face.index] = ev
-            ev.layer?.let { layers[face.index] = it }
+            detailed(photo, ev, settings)?.let { layers[face.index] = it }
             timings["face${face.index}"] = (System.nanoTime() - t0) / 1_000_000
             Diagnostics.log {
                 "face ${face.index}: chose candidate ${ev.plan.candidate} after ${ev.tries} tries in ${timings["face${face.index}"]} ms " +
@@ -375,7 +373,7 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
                 ev = choosePlan(photo, face, settings, cancel, used, fromRound = ev.searched + 1)
                 attempts += ev.tries
                 used += ev.plan.donors
-                val layer = ev.layer
+                val layer = detailed(photo, ev, settings)
                 if (layer != null) layers[face.index] = layer else layers.remove(face.index)
                 repaint(photo.image, output, layers.values, settings, painted)
                 check = models.verifier.verify(output, face)
@@ -784,15 +782,43 @@ class Anonymizer(val models: PipelineModels, val config: PipelineConfig = Pipeli
             FloatImage(mask.skin.width, mask.skin.height, 1, FloatArray(mask.skin.plane) { mask.skin.data[it] * (1f - ns.data[it]) })
         } ?: mask.skin
         val coloured = Compositor.colourMatch(restored, original, skinMask, r.skinToneMatch)
-        // Real skin over the swap's smooth one. Not for renderers that move features about (profiles).
-        val texture = if (restore && r.skinTexture > 0f && !rendered.ownsMask && mask.labels != null) {
-            FaceLayer.Texture(
-                original, SkinTexture.weights(skinMask, null),
-                SkinTexture.Config(r.skinTexture, cfg.textureSigma, cfg.textureLimit),
-            )
+        // Skin over the smooth swap, placed by the new face's own features. Aligned faces only: sizes need the scale.
+        val texture = if (restore && r.skinTexture > 0f && rendered.space.aligned && !rendered.ownsMask) {
+            FaceLayer.Texture(r.skinTexture, settings.seed) { models.masker.parse(coloured)?.let { SkinTexture.regions(it, coloured.width) } }
         } else null
-        val finished = texture?.let { SkinTexture.transfer(coloured, original, it.weights, it.config) } ?: coloured
-        return FaceLayer(rendered.space, finished, alpha, LayerKind.RENDERED, layerSeed(plan, face), face.box.area, texture = texture) to (beard != null)
+        return FaceLayer(rendered.space, coloured, alpha, LayerKind.RENDERED, layerSeed(plan, face), face.box.area, texture = texture) to (beard != null)
+    }
+
+    /**
+     * The chosen face's layer with its fine detail redrawn. The first restorer
+     * settles who the face is but leaves brows, nostrils and lips smooth; the
+     * detailer, given that clean face, only adds what is missing. Done once per
+     * chosen face, not per candidate.
+     */
+    private fun detailed(photo: PreparedPhoto, ev: Evaluated, settings: AnonymizeSettings): FaceLayer? {
+        val layer = ev.layer ?: return null
+        val detailer = models.detailer
+        val strength = settings.realism.fineDetail
+        if (detailer == null || strength <= 0f || !layer.space.aligned) return layer
+        reporter?.step("drawing fine detail", 0.95f)
+        val fine = photo.restores.getOrPut("fine:${renderKey(ev.plan, ev.plan.round)}:${layer.rgb.data.contentHashCode()}") {
+            Diagnostics.timed("fine detail") { detailer.restoreLarge(layer.rgb, 1f) }
+        }
+        val size = fine.width
+        val k = size.toDouble() / layer.space.size
+        val shift = 0.5 * k - 0.5
+        val space = WorkSpace(Affine(k, 0.0, shift, 0.0, k, shift).after(layer.space.toWork), size, layer.space.aligned)
+        val base = ImageOps.resize(layer.rgb, size, size)
+        // Detail only: the tone stays as it was matched to the photo.
+        val drift = ImageOps.gaussianBlur(FloatImage(size, size, 3, FloatArray(fine.data.size) { fine.data[it] - base.data[it] }), 12f * k.toFloat())
+        val rgb = FloatImage(size, size, 3, FloatArray(fine.data.size) {
+            val b = base.data[it]
+            (b + (fine.data[it] - drift.data[it] - b) * strength).coerceIn(0f, 255f)
+        })
+        val texture = layer.texture?.let { t ->
+            FaceLayer.Texture(t.strength, t.seed) { models.masker.parse(rgb)?.let { SkinTexture.regions(it, size) } }
+        }
+        return FaceLayer(space, rgb, ImageOps.resize(layer.alpha, size, size), layer.kind, layer.seed, layer.order, texture = texture)
     }
 
     private fun blurLayer(photo: PreparedPhoto, face: FaceAnalysis, settings: AnonymizeSettings): FaceLayer {
